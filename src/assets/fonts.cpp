@@ -49,9 +49,40 @@ void FontBank::lines(const std::string& text, std::vector<std::string>& out) {
     }
 }
 
+void FontBank::setButtons(const SpriteBank& bank) {
+    buttonSprite_.assign(32, -1);
+    buttonW_.assign(32, 0);
+    buttonH_.assign(32, 0);
+    for (int code = 1; code < 32; ++code) {
+        char name[16];
+        snprintf(name, sizeof name, "hm3dsBtn%02d", code);
+        int s = bank.find(name);
+        if (s < 0) continue;
+        buttonSprite_[code] = s;
+        buttonW_[code] = bank.sprite(s).w;
+        buttonH_[code] = bank.sprite(s).h;
+    }
+}
+
+// Icon height: the font's capital height, a little over; width keeps the icon's aspect.
+static float iconScale(int lineHeight, float iconH) { return iconH > 0 ? lineHeight * 0.95f / iconH : 0; }
+
+float FontBank::buttonAdvance(const Font& f, int code) const {
+    if (code <= 0 || code >= (int)buttonSprite_.size() || buttonSprite_[code] < 0) return 0;
+    float k = iconScale(f.lineHeight, buttonH_[code]);
+    return buttonW_[code] * k + f.lineHeight * 0.1f;
+}
+
 float FontBank::lineWidth(const Font& f, const std::string& line) const {
     float w = 0;
-    for (unsigned char c : line) w += f.glyphs[c].shift;
+    for (size_t i = 0; i < line.size(); ++i) {
+        unsigned char c = line[i];
+        if (c == (unsigned char)kButtonMark) {
+            if (i + 1 < line.size()) w += buttonAdvance(f, (unsigned char)line[++i]);
+            continue;
+        }
+        w += f.glyphs[c].shift;
+    }
     return w;
 }
 
@@ -82,7 +113,25 @@ void FontBank::draw(gfx::Renderer& r, SpriteBank& bank, int fi, float x, float y
         float lw = lineWidth(*f, ls[li]);
         float cx = halign == 1 ? -lw / 2 : halign == 2 ? -lw : 0;
         float cy = oy + li * f->lineHeight;
-        for (unsigned char ch : ls[li]) {
+        const std::string& ln = ls[li];
+        for (size_t ci = 0; ci < ln.size(); ++ci) {
+            unsigned char ch = ln[ci];
+            if (ch == (unsigned char)kButtonMark) {  // button icon, drawn in the text's frame
+                if (ci + 1 >= ln.size()) break;
+                int code = (unsigned char)ln[++ci];
+                float adv = buttonAdvance(*f, code);
+                if (adv <= 0) continue;
+                int spr = buttonSprite_[code];
+                float k = iconScale(f->lineHeight, buttonH_[code]);
+                float lx = cx * xs, ly = (cy + (f->lineHeight - buttonH_[code] * k) * 0.5f) * ys;
+                // Dark passes (the game's black shadow/outline copies) draw a silhouette.
+                u32 r8 = color & 0xFF, g8 = (color >> 8) & 0xFF, b8 = (color >> 16) & 0xFF;
+                u32 tint = (r8 + g8 + b8 < 120) ? color : ((color & 0xFF000000u) | 0x00FFFFFFu);
+                bank.emit(r, spr, 0, x + lx * c + ly * s, y - lx * s + ly * c, xs * k, ys * k, angleDeg, tint);
+                r.setTexture(tex);
+                cx += adv;
+                continue;
+            }
             const Glyph& g = f->glyphs[ch];
             if (g.w && g.h) {
                 // glyph rectangle in text space, then scale + rotate about (x, y)

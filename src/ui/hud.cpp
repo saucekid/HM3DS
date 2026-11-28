@@ -89,6 +89,7 @@ bool Hud::init(const assets::Names& names, assets::SpriteBank& bank, assets::Fon
     objPlayer_ = names.find("objects", "objPlayer");
     objPlayerDead_ = names.find("objects", "objPlayerDead");
     objMaskMenu_ = names.find("objects", "objMaskMenu");
+    objEffector_ = names.find("objects", "objEffector");  // owns the game's points/ammo HUD (its dir)
     objPause_ = names.find("objects", "objPause");
     objPauseUpd_ = names.find("objects", "objPauseUpdated");
     for (const char* n : {"objPhoneConversation", "objDoctorTalk", "objHospitalTalk", "objPoliceTalk",
@@ -122,7 +123,7 @@ void Hud::text(gfx::Renderer& r, int font, float x, float y, const char* s, floa
 // copies in fntPointShow, each 0.5 px higher and 1% larger, shading from a purple/fuchsia pulse to
 // white. The stack's height breathes (7 + 15 cos(dir * 3)), dir advancing 1 per frame as in the game.
 // `scale` enlarges the whole thing for the bottom screen.
-void Hud::drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy) {
+void Hud::drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy, float alpha) {
     const int font = uiFont();  // fntPointShow
     const double dir = frame, rad = M_PI / 180.0;
     int texts = (int)(7 + 15 * std::cos(dir * 3 * rad));
@@ -138,7 +139,7 @@ void Hud::drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx,
         double w = i / 22.0;  // toward white
         u8 cr = (u8)(baseR + (255 - baseR) * w), cg = (u8)(0 + 255 * w), cb = (u8)(baseB + (255 - baseB) * w);
         float s = scale * (1 + i * 0.01f);
-        fonts_->draw(r, *bank_, font, cx, cy - th * s / 2 - i * 0.5f * scale, text, s, s, 0, rgba(cr, cg, cb), 1, 0);
+        fonts_->draw(r, *bank_, font, cx, cy - th * s / 2 - i * 0.5f * scale, text, s, s, 0, rgba(cr, cg, cb, (u8)(255 * std::clamp(alpha, 0.f, 1.f))), 1, 0);
     }
 }
 
@@ -158,10 +159,22 @@ void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
         drawMenu(r, frame, in);
         return;
     }
-    if (m == MaskSelect) {  // black, one animated line: the choice happens in the game's menu on top
-        r.rect(0, 0, 320, 240, kBlack);
-        drawTitleWave(r, frame, "PICK A MASK", 160, 120);
-        return;
+    // Mask select: black with PICK A MASK over the play screen. It leaves with the game's own exit:
+    // the text fades as the colour strip slides away (maskx 32 -> -10), then the black shrinks down
+    // off this screen in step with the top screen's lower bar (blacky 32 -> 0), as if one bar ran
+    // across both screens, uncovering the play HUD below.
+    float cover = 1.f, textAlpha = 1.f;
+    if (m == MaskSelect) {
+        if (gm::Inst* mm = first(objMaskMenu_)) {
+            cover = std::clamp((float)gm::getv(mm, V_blacky).num() / 32.f, 0.f, 1.f);
+            if (gm::getv(mm, V_on).num() == 0)
+                textAlpha = std::clamp(((float)gm::getv(mm, V_maskx).num() + 10.f) / 42.f, 0.f, 1.f);
+        }
+        if (cover >= 1.f) {  // fully covered: nothing underneath shows
+            r.rect(0, 0, 320, 240, kBlack);
+            drawTitleWave(r, frame, "PICK A MASK", 160, 120, textAlpha);
+            return;
+        }
     }
     if (m == Cutscene) {  // plain black: nothing competes with the story on the top screen
         r.rect(0, 0, 320, 240, kBlack);
@@ -170,9 +183,13 @@ void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
     if (floor_) r.rect(0, 0, 320, 240, rgba(0x0A, 0x02, 0x16, 0x88));  // the level's floor, dimmed
     else drawBackground(r, frame);
     drawStrip(r, frame);
-    drawPad(r, frame, in, m != Play);
-    if (m == MaskSelect) drawMaskHint(r, frame, in);
+    drawPad(r, frame, in, m != Play && m != MaskSelect);
     drawOverlay(r, frame);
+    if (m == MaskSelect) {  // the retreating black, top edge sliding down to the bottom of the screen
+        float top = 240.f * (1.f - cover);
+        r.rect(0, top, 320, 240, kBlack);
+        if (textAlpha > 0) drawTitleWave(r, frame, "PICK A MASK", 160, std::max(120.f, top + 30.f), textAlpha);
+    }
 }
 
 // Calm, static backdrop: dark gradient and a faint fixed floor grid. Nothing animates here so the
@@ -192,25 +209,113 @@ void Hud::drawBackground(gfx::Renderer& r, u32 frame) {
     }
 }
 
+// Top bar in the style of the game's own points and ammo counters (scrScoreDrawStory): an opaque
+// black box flush against the screen edge, sized to its text, and the text in fntScore drawn twice
+// in two cycling colours, each pass orbiting 1 px and wobbling +-2 degrees, dir advancing 1/frame.
+namespace {
+u32 mergeCol(u32 a, u32 b, double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    u32 out = 0xFF000000u;
+    for (int sh = 0; sh < 24; sh += 8)
+        out |= (u32)std::lround(((a >> sh) & 0xFF) * (1 - t) + ((b >> sh) & 0xFF) * t) << sh;
+    return out;
+}
+}  // namespace
+
+float Hud::drawCounter(gfx::Renderer& r, u32 frame, const std::string& s, bool right, float slide, u32 tint) {
+    const int font = fntBig_ >= 0 ? fntBig_ : uiFont();  // fntScore
+    float tw, th;
+    fonts_->measure(font, s, tw, th);
+    const float sc = std::min(0.8f, 128.f / std::max(1.f, tw));  // fits half the screen
+    const float boxW = tw * sc + 24, y0 = 4, y1 = kStripH - 2, cy = (y0 + y1) / 2;
+    // slide: 0 = hidden past the edge it hangs from, 1 = fully in
+    const float off = (1.f - std::clamp(slide, 0.f, 1.f)) * boxW * (right ? 1.f : -1.f);
+    const float x0 = (right ? 320 - boxW : 0) + off, x1 = (right ? 320 : boxW) + off;
+    r.rect(x0, y0, x1, y1, kBlack);
+    // The same dir as the game's points/ammo counters (objEffector's), so both screens cycle together.
+    double d = frame;
+    if (gm::Inst* fx = first(objEffector_)) d = gm::getv(fx, V_dir).num();
+    const double rad = M_PI / 180.0;
+    const u32 maroon = rgba(0x80, 0, 0), aqua = kAqua, fuchsia = kFuchsia;
+    const u32 c2 = mergeCol(mergeCol(aqua, fuchsia, 0.5 + 0.5 * std::cos(d * 2.32 * rad)), kWhite,
+                            0.5 + 0.5 * std::cos(d * 3 * rad));
+    u32 c1 = mergeCol(maroon, mergeCol(aqua, fuchsia, 0.5 - 0.5 * std::cos(d * 2.32 * rad)),
+                      0.75 + 0.25 * std::cos(d * 3 * rad));
+    u32 top = c2;
+    if (tint) { top = tint | 0xFF000000u; c1 = mergeCol(tint, kBlack, 0.55); }
+    // text centred in the box, offset toward the open side like the game's 18 px inset
+    const float cx = right ? x0 + boxW / 2 - 3 : x1 - boxW / 2 + 3;
+    for (int pass = 0; pass < 2; ++pass) {
+        double a = (pass == 0 ? d : d - 180) * rad;
+        float ang = (float)(2 * std::cos((d * 1.34 - (pass ? 10 : 0)) * rad));
+        fonts_->draw(r, *bank_, font, cx + (float)std::cos(a), cy - (float)std::sin(a), s, sc, sc, ang,
+                     pass == 0 ? c1 : top, 1, 1);
+    }
+    return boxW;
+}
+
 void Hud::drawStrip(gfx::Renderer& r, u32 frame) {
-    (void)frame;
-    r.rect(0, 0, 320, kStripH, alpha(kBlack, 0x90));
-    r.rect(0, kStripH, 320, kStripH + 1, alpha(kAqua, 0x50));
     char buf[48];
     gm::Inst* pl = first(objPlayer_);
     std::string wn = pl ? weaponName(*bank_, pl->sprite_index) : "";
     // Attack animations that aren't weapons (face kick, door bash...) keep showing the weapon held.
     if (wn == "FACEKICK" || wn.rfind("KICK", 0) == 0 || wn.find("BASH") != std::string::npos) wn = lastWeapon_;
     else if (!wn.empty()) lastWeapon_ = wn;
-    // Weapon name only (no ammo count); nothing while unarmed.
-    if (pl && !wn.empty() && wn != "UNARMED" && wn.find("BASH") == std::string::npos)
-        text(r, uiFont(), 8, 7, wn.c_str(), 0.7f, rgba(0xE0, 0xE0, 0xE8));
-    int combo = gm::getv(gm::G, V_combo).inum();
-    if (combo > 1) {
-        snprintf(buf, sizeof buf, "%dX COMBO", combo);
-        text(r, uiFont(), 312, 7, buf, 0.7f, alpha(kFuchsia, 0xE0), 2);
-        float t = std::clamp((float)gm::getv(gm::G, V_combotime).num() / 300.f, 0.f, 1.f);
-        r.rect(312 - 80 * t, kStripH - 2, 312, kStripH, alpha(kFuchsia, 0x90));
+    // Weapon name only (no ammo count). Like the game's ammo box: slides in fast when a weapon is
+    // picked up (+4/52 a frame), out slowly when it's dropped (-1/52), and pops in again on a swap.
+    bool armed = pl && !wn.empty() && wn != "UNARMED" && wn.find("BASH") == std::string::npos;
+    if (armed && wn != slideName_) { slideName_ = wn; slide_ = 0; }
+    slide_ = armed ? std::min(1.f, slide_ + 4.f / 52.f) : std::max(0.f, slide_ - 1.f / 52.f);
+    if (slide_ > 0 && !slideName_.empty()) drawCounter(r, frame, slideName_, false, slide_);
+    if (!armed && slide_ <= 0) slideName_.clear();
+    int liveCombo = gm::getv(gm::G, V_combo).inum();
+    // Combo meter, animated like the counters: slides in from the right edge when a combo starts
+    // (fast, as the ammo box does) and out when it ends (slowly, still showing the last count);
+    // the multiplier pops on every new kill and wobbles/orbits with the game's HUD dir.
+    if (liveCombo > 1) {
+        if (liveCombo > comboShown_) comboPop_ = 1.f;
+        comboShown_ = liveCombo;
+    }
+    comboSlide_ = liveCombo > 1 ? std::min(1.f, comboSlide_ + 4.f / 52.f) : std::max(0.f, comboSlide_ - 1.f / 26.f);
+    comboPop_ = std::max(0.f, comboPop_ - 0.12f);
+    if (comboSlide_ <= 0) comboShown_ = 0;
+    int combo = comboShown_;
+    if (combo > 1 && comboSlide_ > 0) {
+        // Hotter colour as the combo grows; 12+ pulses red.
+        u32 col = combo <= 3 ? kAqua : combo <= 5 ? rgba(0xFF, 0xE0, 0x28) : combo <= 8 ? rgba(0xFF, 0x8C, 0x1E)
+                : combo <= 11 ? rgba(0xF0, 0x5A, 0xD2)
+                : mergeCol(rgba(0xFF, 0x20, 0x20), kWhite, 0.25 + 0.25 * std::sin(frame * 0.35));
+        col |= 0xFF000000u;
+        const u32 track = mergeCol(rgba(0xC8, 0x28, 0x28), col, 0.15);  // dark red, a hint of the combo colour
+        // The story levels cap combotime at 120 (scrScoreDrawStory); arcade levels count down from 240.
+        float t = liveCombo > 1 ? std::clamp((float)gm::getv(gm::G, V_combotime).num() / 120.f, 0.f, 1.f) : 0.f;
+        snprintf(buf, sizeof buf, "%dX", combo);
+        const int font = fntBig_ >= 0 ? fntBig_ : uiFont();
+        float tw, th;
+        fonts_->measure(font, buf, tw, th);
+        const float ts = 1.35f, textW = tw * ts, barW = 104, barH = 9;
+        const float boxW = 8 + barW + 10 + textW + 10, y0 = 4, y1 = kStripH - 2;
+        // ease-out slide from past the right edge
+        const float e = 1.f - (1.f - comboSlide_) * (1.f - comboSlide_);
+        const float x0 = 320 - boxW * e;
+        const float cy = (y0 + y1) / 2;
+        r.rect(x0, y0, x0 + boxW, y1, kBlack);
+        const float bx0 = x0 + 8, bx1 = bx0 + barW, by0 = cy - barH / 2, by1 = cy + barH / 2;
+        r.rect(bx0, by0, bx1, by1, track);
+        if (t > 0) r.rect(bx1 - barW * t, by0, bx1, by1, col);
+        // The multiplier: two passes like the game's counters (a darker shade, then the colour), each
+        // orbiting 1 px and wobbling +-2 degrees with objEffector's dir; a kill makes it pop.
+        double d = frame;
+        if (gm::Inst* fx = first(objEffector_)) d = gm::getv(fx, V_dir).num();
+        const double rad = M_PI / 180.0;
+        const float pop = ts * (1.f + 0.45f * comboPop_ * comboPop_);
+        const float tx = bx1 + 10 + textW / 2;
+        for (int pass = 0; pass < 2; ++pass) {
+            double a = (pass == 0 ? d : d - 180) * rad;
+            float ang = (float)(2 * std::cos((d * 1.34 - (pass ? 10 : 0)) * rad));
+            u32 c = pass == 0 ? mergeCol(col, kBlack, 0.55) : col;
+            fonts_->draw(r, *bank_, font, tx + (float)std::cos(a), cy - (float)std::sin(a), buf, pop, pop, ang, c, 1, 1);
+        }
     }
 }
 
@@ -231,7 +336,7 @@ void Hud::drawPad(gfx::Renderer& r, u32 frame, const input::Input& in, bool dim)
     float cy = kPadY + std::clamp(in.cursorY * k, -kPadR, kPadR);
     r.line(kPadX, kPadY, cx, cy, 1.5f, alpha(in.touchOnPad ? kFuchsia : kAqua, 0x50));
     int aim = sprCursor_ >= 0 ? sprCursor_ : sprAim_;  // the game's mouse cursor
-    int cur = in.touchOnPad && sprCursorAction_ >= 0 ? sprCursorAction_ : aim;
+    int cur = aim;  // the same cursor whether or not the pad is being touched
     if (cur >= 0) bank_->emit(r, cur, (int)(frame / 3), cx, cy, 2.f, 2.f, 0, 0xFFFFFFFF);
 }
 

@@ -483,6 +483,7 @@ int main() {
     for (int p = 0; ok && p < bank.pageCount(); ++p)
         if (bank.pageInfo(p).group == 0) bank.loadPage(p);
     bootLog("core pages loaded");
+    if (ok) fonts.setButtons(bank);  // inline 3DS button icons in prompts (tools/make_buttons.py)
     gFonts = &fonts;
     gBank = &bank; gRenderer = &renderer; gView = &viewA; gSpareView = &viewB; gObjects = &objects; gNames = &names;
 
@@ -686,6 +687,8 @@ int main() {
                 char path[64];
                 snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u.raw", sf);
                 if (FILE* f = fopen(path, "wb")) { fwrite(top->frameBuf.colorBuf, 1, 240 * 400 * 4, f); fclose(f); }
+                snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u-B.raw", sf);  // bottom screen
+                if (FILE* f = fopen(path, "wb")) { fwrite(bottom->frameBuf.colorBuf, 1, 240 * 320 * 4, f); fclose(f); }
                 if (stereoOn) {  // right eye too
                     snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u-R.raw", sf);
                     if (FILE* f = fopen(path, "wb")) { fwrite(topRight->frameBuf.colorBuf, 1, 240 * 400 * 4, f); fclose(f); }

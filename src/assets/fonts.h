@@ -20,6 +20,10 @@ public:
     void draw(gfx::Renderer& r, SpriteBank& bank, int font, float x, float y, const std::string& text,
               float xs, float ys, float angleDeg, u32 color, int halign, int valign) const;
     void measure(int font, const std::string& text, float& w, float& h) const;
+    // Button icons: "" + code byte in text draws that icon (sprite) at the line's height.
+    // Called once at start-up with the bank's hm3dsBtnNN sprites (tools/make_buttons.py).
+    void setButtons(const SpriteBank& bank);
+    static constexpr char kButtonMark = '';
 
 private:
     struct Glyph { u16 ch, x, y, w, h; s16 shift, offset; };
@@ -33,7 +37,11 @@ private:
     static void lines(const std::string& text, std::vector<std::string>& out);
     float lineWidth(const Font& f, const std::string& line) const;
 
+    float buttonAdvance(const Font& f, int code) const;  // 0 if no icon for the code
+
     std::vector<Font> fonts_;
+    std::vector<int> buttonSprite_;   // by code; -1 = none
+    std::vector<float> buttonW_, buttonH_;
 };
 
 } // namespace assets

@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image  # noqa: E402
 
 import inventory  # noqa: E402
+import make_buttons  # noqa: E402
 from packer import Packer, pot  # noqa: E402
 
 PAGE = 1024
@@ -122,11 +123,16 @@ def main():
     scripts = inventory.load_scripts(proj)
     rooms = inventory.load_rooms(proj)
     sprites = read_sprites(proj)
+    # HM3DS's own 3DS button icons (tools/make_buttons.py), after the game's sprites so every game
+    # sprite keeps its index; they go on the resident core pages (prompts can show up in any room).
+    port_sprites = make_buttons.build()
+    sprites += port_sprites
     fonts = read_fonts(proj)
     sprite_names = {s["name"] for s in sprites}
     stub = {n: {} for n in sprite_names}
     core, _ = inventory.closure(["objControls", "objPlayer"] + [o for o in objs if objs[o]["persistent"]],
                                 objs, scripts, stub)
+    core |= {p["name"] for p in port_sprites}
     # rmControls (start-up room) closure = global set measured in Phase 1
     ctl = rooms.get("rmControls")
     if ctl:

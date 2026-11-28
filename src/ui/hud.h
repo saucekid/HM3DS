@@ -63,6 +63,8 @@ private:
               int halign = 0, float angle = 0);
     void drawBackground(gfx::Renderer& r, u32 frame);
     void drawStrip(gfx::Renderer& r, u32 frame);
+    // Returns the box width. tint != 0 replaces the cycling colours (shadow pass = darker tint).
+    float drawCounter(gfx::Renderer& r, u32 frame, const std::string& s, bool right, float slide = 1.f, u32 tint = 0);
     void drawPad(gfx::Renderer& r, u32 frame, const input::Input& in, bool dim);
     void drawMaskHint(gfx::Renderer& r, u32 frame, const input::Input& in);
     void drawRestart(gfx::Renderer& r, u32 frame, const input::Input& in);
@@ -75,14 +77,18 @@ private:
     void commit(input::Input& in);
     bool isMenuRoom() const;
     void plain(gfx::Renderer& r, const char* s, float x, float y, float scale, u32 color, int halign = 0);
-    void drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy);
+    void drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy, float alpha = 1.f);
     int uiFont() const { return fntUi_ >= 0 ? fntUi_ : fntOsd_; }
 
     const assets::Names* names_ = nullptr;
     assets::SpriteBank* bank_ = nullptr;
     assets::FontBank* fonts_ = nullptr;
     int fntBig_ = -1, fntOsd_ = -1, fntMenu_ = -1, fntUi_ = -1, fntUnlock_ = -1;
-    int objPlayer_ = -1, objPlayerDead_ = -1, objMaskMenu_ = -1;
+    int objPlayer_ = -1, objPlayerDead_ = -1, objMaskMenu_ = -1, objEffector_ = -1;
+    std::string slideName_;  // weapon box: name shown and how far it has slid in (0..1)
+    float slide_ = 0;
+    int comboShown_ = 0;     // combo meter: count shown, slide (0..1), kill pop (1 -> 0)
+    float comboSlide_ = 0, comboPop_ = 0;
     // The game's own sprites used here (from the user's extracted copy)
     int sprCursor_ = -1, sprCursorAction_ = -1, sprNoise_ = -1, sprScanlines_ = -1;
     bool touchHeld_ = false;

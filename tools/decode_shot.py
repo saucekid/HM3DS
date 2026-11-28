@@ -15,7 +15,7 @@ from PIL import Image
 
 def decode(path):
     raw = np.fromfile(path, dtype=np.uint8).reshape(-1, 4)
-    w, h = 240, 400
+    w, h = 240, (400 if len(raw) == 240 * 400 else 320)  # top screen, or the bottom (-B) dump
     fb = np.zeros((h, w, 3), np.uint8)
     m = np.zeros((8, 8), np.int64)
     for y in range(8):
@@ -43,7 +43,7 @@ def main():
     for r in a.raws:
         img = Image.fromarray(np.ascontiguousarray(decode(r)))
         if a.scale > 1:
-            img = img.resize((400 * a.scale, 240 * a.scale), Image.NEAREST)
+            img = img.resize((img.width * a.scale, img.height * a.scale), Image.NEAREST)
         out = os.path.join(a.out_dir, os.path.basename(r).replace(".raw", ".png"))
         img.save(out)
         print(out)
