@@ -54,6 +54,16 @@ public:
     // at (x, y), scaled and rotated about (x, y), one colour per corner (tl, tr, bl, br).
     bool emitPart(gfx::Renderer& r, int sprite, int frame, float left, float top, float w, float h, float x,
                   float y, float xscale, float yscale, float angleDeg, const u32* colors);
+    // Precise collision: true if the sprite has a pixel mask (precise and not a filled box).
+    bool hasMask(int s) const { return s >= 0 && s < count() && sprites_[s].maskOff != 0xFFFFFFFFu; }
+    // Mask bit at canvas pixel (px, py) of a frame; outside the canvas is empty.
+    bool maskHit(int s, int frame, int px, int py) const {
+        const SpriteRec& r = sprites_[s];
+        if (px < 0 || py < 0 || px >= r.w || py >= r.h) return false;
+        int stride = (r.w + 7) / 8, f = r.sepmasks && r.frameCount ? ((frame % r.frameCount) + r.frameCount) % r.frameCount : 0;
+        size_t at = r.maskOff + (size_t)f * stride * r.h + (size_t)py * stride + (px >> 3);
+        return at < masks_.size() && (masks_[at] & (0x80 >> (px & 7)));
+    }
     // Draws a whole page scaled into a rectangle (debug view).
     void drawPage(int page, float x, float y, float w, float h, float depth);
 

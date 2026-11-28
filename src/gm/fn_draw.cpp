@@ -82,6 +82,57 @@ static void computeBBox(Inst* i, double x, double y, double& l, double& t, doubl
     }
 }
 
+namespace {
+struct MaskXf {
+    int spr = -1, frame = 0;
+    double x = 0, y = 0, c = 1, s = 0, xs = 1, ys = 1, xo = 0, yo = 0;
+    bool precise = false;
+};
+MaskXf maskXf(Inst* i, double x, double y) {
+    MaskXf m;
+    m.spr = i->mask_index >= 0 ? i->mask_index : i->sprite_index;
+    SpriteInfo si;
+    if (!bridge::spriteMask || !spriteInfo(m.spr, si) || !si.precise) return m;
+    m.precise = true;
+    m.frame = (int)std::floor(i->image_index);
+    m.x = x; m.y = y;
+    double a = i->image_angle * M_PI / 180.0;
+    m.c = std::cos(a); m.s = std::sin(a);
+    m.xs = i->image_xscale != 0 ? i->image_xscale : 1;
+    m.ys = i->image_yscale != 0 ? i->image_yscale : 1;
+    m.xo = si.xorig; m.yo = si.yorig;
+    return m;
+}
+// World point -> mask canvas pixel (inverse of the draw transform used for the box).
+bool maskAt(const MaskXf& m, double px, double py) {
+    double dx = px - m.x, dy = py - m.y;
+    double cx = dx * m.c - dy * m.s, cy = dx * m.s + dy * m.c;
+    return bridge::spriteMask(m.spr, m.frame, (int)std::floor(cx / m.xs + m.xo), (int)std::floor(cy / m.ys + m.yo));
+}
+}  // namespace
+
+bool masksOverlap(Inst* a, double ax, double ay, Inst* b, double bx, double by) {
+    MaskXf ma = maskXf(a, ax, ay), mb = maskXf(b, bx, by);
+    if (!ma.precise && !mb.precise) return true;  // boxes already overlap
+    double al, at, ar, ab, bl, bt, br, bb;
+    instanceBBox(a, ax, ay, al, at, ar, ab);
+    instanceBBox(b, bx, by, bl, bt, br, bb);
+    int x0 = (int)std::floor(std::max(al, bl)), x1 = (int)std::ceil(std::min(ar, br));
+    int y0 = (int)std::floor(std::max(at, bt)), y1 = (int)std::ceil(std::min(ab, bb));
+    for (int py = y0; py < y1; ++py)
+        for (int px = x0; px < x1; ++px) {
+            double cx = px + 0.5, cy = py + 0.5;
+            if (cx < al || cx >= ar || cy < at || cy >= ab || cx < bl || cx >= br || cy < bt || cy >= bb) continue;
+            if ((!ma.precise || maskAt(ma, cx, cy)) && (!mb.precise || maskAt(mb, cx, cy))) return true;
+        }
+    return false;
+}
+
+bool maskContains(Inst* i, double px, double py) {
+    MaskXf m = maskXf(i, i->x, i->y);
+    return !m.precise || maskAt(m, px, py);
+}
+
 static bool offscreen(Inst* i) {
     SpriteInfo si;
     if (i->sprite_index < 0 || !spriteInfo(i->sprite_index, si)) return false;

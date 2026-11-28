@@ -96,6 +96,17 @@ def mask_bits(im, tolerance):
     return bytes(out)
 
 
+def mask_is_sparse(s, limit=0.8):
+    """True when the solid pixels fill less than `limit` of the sprite's collision box (frame 0)."""
+    im = s["frames"][0]
+    l, t, r, b = s["bbox"]
+    if r < l or b < t:
+        return False
+    alpha = im.getchannel("A").crop((l, t, r + 1, b + 1)).tobytes()
+    solid = sum(1 for a in alpha if a > s["tolerance"])
+    return solid < limit * len(alpha)
+
+
 # --------------------------------------------------------------------------- main
 
 def main():
@@ -194,7 +205,9 @@ def main():
                 frames_bin += struct.pack("<HHHHHhhH", 0xFFFF, 0, 0, 0, 0, 0, 0, 0)
             frame_count += 1
         mask_off = NONE32
-        if s["colkind"] == 1 and s["frames"]:
+        # GMX colkind 0 = precise. Only shapes that differ from their box (the elevator's open
+        # U-frame, ...) get a pixel mask; filled shapes collide by box at runtime, as cheaply as before.
+        if s["colkind"] == 0 and s["frames"] and mask_is_sparse(s):
             mask_off = len(masks_bin)
             src = s["frames"] if s["sepmasks"] else [s["frames"][0]]
             for im in src:

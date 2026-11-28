@@ -109,11 +109,12 @@ assets::FontBank* gFonts = nullptr;
 gfx::Camera* gCam = nullptr;
 const input::Bindings* gBindings = nullptr;  // for translating the game's key prompts
 int gSpriteDrawFails = 0;
+float gCmdUse = 0, gCmdMax = 0;  // C3D command buffer use: last frame, peak
 
 bool bridgeSpriteInfo(int s, gm::SpriteInfo& o) {
     if (s < 0 || s >= gBank->count()) return false;
     const assets::SpriteRec& r = gBank->sprite(s);
-    o = {r.w, r.h, r.xorig, r.yorig, r.bboxL, r.bboxT, r.bboxR, r.bboxB, r.frameCount, r.colkind == 1};
+    o = {r.w, r.h, r.xorig, r.yorig, r.bboxL, r.bboxT, r.bboxR, r.bboxB, r.frameCount, gBank->hasMask(s)};
     return true;
 }
 
@@ -487,6 +488,7 @@ int main() {
 
     // ---- runtime ----
     gm::bridge::spriteInfo = bridgeSpriteInfo;
+    gm::bridge::spriteMask = [](int s, int f, int px, int py) { return gBank->maskHit(s, f, px, py); };
     gm::bridge::drawSprite = bridgeDrawSprite;
     gm::bridge::drawRect = bridgeDrawRect;
     gm::bridge::drawLine = bridgeDrawLine;
@@ -877,6 +879,8 @@ int main() {
                  gm::input.mouse[3] ? "M" : "", renderer.drawCalls(), renderer.vertices());
         (void)kDim;
         (void)kAqua;
+        gCmdUse = C3D_GetCmdBufUsage();  // GPU command buffer filled this frame (1.0 = full: commands drop)
+        gCmdMax = std::max(gCmdMax, gCmdUse);
         C3D_FrameEnd(0);
         if (dev.tracing(frame - 1)) bootLog("  frame end");
 
@@ -919,6 +923,7 @@ int main() {
                         drawAvg, gLastRoomLoadMs);
                 fprintf(f, "player overlaps %d solid instance(s)\n", overlappingSolids(pl));
                 fprintf(f, "%s\n", devtools::blockersLine().c_str());
+                fprintf(f, "gpu cmdbuf %.0f%% last frame, %.0f%% peak\n", gCmdUse * 100, gCmdMax * 100);
                 fprintf(f, "verts last frame %d, dropped %d, cmds %d\n", renderer.lastUsed(), renderer.lastDropped(),
                         renderer.lastCmds());
                 for (size_t si = 0; si < gSurfaces.size(); ++si)

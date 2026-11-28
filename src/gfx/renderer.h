@@ -168,7 +168,8 @@ private:
     shaderProgram_s program_{};
     int uProjection_ = -1;
     C3D_AttrInfo attr_{};
-    C3D_BufInfo dynInfo_{}, staticInfo_{};
+    C3D_BufInfo dynInfo_{}, staticInfo_{}, rangeInfo_{};
+    void drawRange(const Vertex* base, int first, int count);
     Vertex* buffers_[2] = {nullptr, nullptr};
     void retire(void* p);
     void collectRetired();

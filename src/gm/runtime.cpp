@@ -901,7 +901,7 @@ void step() {
                         ++prof.boxTests;
                         double bl, bt, br, bb;
                         instanceBBox(b, b->x, b->y, bl, bt, br, bb);
-                        if (al < br && bl < ar && at < bb && bt < ab) {
+                        if (al < br && bl < ar && at < bb && bt < ab && masksOverlap(a, a->x, a->y, b, b->x, b->y)) {
                             if (a->solid || b->solid) { a->x = a->xprevious; a->y = a->yprevious; }
                             runEvent(e->fn, o, EvCollision, e->number, a, b);
                         }

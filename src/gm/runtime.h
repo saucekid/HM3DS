@@ -120,6 +120,11 @@ bool requestLoadState(const std::string& key);   // game_load: restored at the e
 struct SpriteInfo { int w, h, xorig, yorig, bboxL, bboxT, bboxR, bboxB, frames; bool precise; };
 bool spriteInfo(int sprite, SpriteInfo& out);
 void instanceBBox(Inst* inst, double x, double y, double& l, double& t, double& r, double& b);
+// After the boxes overlap: precise test when either instance's mask sprite has a pixel mask
+// (GM precise collision; only sprites whose shape differs from their box carry one).
+bool masksOverlap(Inst* a, double ax, double ay, Inst* b, double bx, double by);
+// Precise point test for an instance at its position (box already contains the point).
+bool maskContains(Inst* i, double px, double py);
 
 // ---- per-frame input bridge (filled by main from input::Input) ----
 struct InputState {

@@ -339,6 +339,17 @@ void Renderer::applyMatrix(const C3D_Mtx& m, bool parallax, float shift, float p
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uProjection_, &eff);
 }
 
+// Every draw points the GPU's attribute buffer at its own first vertex and draws from index 0.
+// Real hardware garbles draws whose first vertex index is large (big frames: tens of thousands of
+// vertices into the buffer), drawing triangles from the wrong vertices; emulators don't show it.
+void Renderer::drawRange(const Vertex* base, int first, int count) {
+    if (count <= 0) return;
+    BufInfo_Init(&rangeInfo_);
+    BufInfo_Add(&rangeInfo_, base + first, sizeof(Vertex), 3, 0x210);
+    C3D_SetBufInfo(&rangeInfo_);
+    C3D_DrawArrays(GPU_TRIANGLES, 0, count);
+}
+
 void Renderer::replayEye(float shift) {
     applyBaseState();
     C3D_SetBufInfo(&dynInfo_);
@@ -372,14 +383,10 @@ void Renderer::replayEye(float shift) {
             case Op::Blend: applyBlend(c.a); break;
             case Op::BlendExt: applyBlendExt(c.a, c.b); break;
             case Op::Flat: applyFlat(c.flag, c.color); break;
-            case Op::Draw: C3D_DrawArrays(GPU_TRIANGLES, c.a, c.b); break;
+            case Op::Draw: drawRange(buffers_[which_], c.a, c.b); break;
             case Op::DrawStatic: {
-                BufInfo_Init(&staticInfo_);
-                BufInfo_Add(&staticInfo_, c.sbuf->verts, sizeof(Vertex), 3, 0x210);
-                C3D_SetBufInfo(&staticInfo_);
                 C3D_TexBind(0, c.tex);
-                C3D_DrawArrays(GPU_TRIANGLES, c.a, c.b);
-                C3D_SetBufInfo(&dynInfo_);
+                drawRange(c.sbuf->verts, c.a, c.b);
                 break;
             }
         }
@@ -436,7 +443,7 @@ void Renderer::flush() {
         c.b = n;
         cmds_.push_back(c);
     } else {
-        C3D_DrawArrays(GPU_TRIANGLES, batchStart_, n);
+        drawRange(buffers_[which_], batchStart_, n);
     }
     ++calls_;
     verts_ += n;
@@ -495,16 +502,11 @@ void Renderer::drawStatic(const StaticBuffer& buf, int first, int count, C3D_Tex
         verts_ += count;
         return;
     }
-    BufInfo_Init(&staticInfo_);
-    BufInfo_Add(&staticInfo_, buf.verts, sizeof(Vertex), 3, 0x210);
-    C3D_SetBufInfo(&staticInfo_);
     C3D_TexBind(0, tex);
-    C3D_DrawArrays(GPU_TRIANGLES, first, count);
+    drawRange(buf.verts, first, count);
     ++calls_;
     verts_ += count;
-    // Back to the dynamic buffer; the next dynamic batch rebinds its texture.
-    C3D_SetBufInfo(&dynInfo_);
-    tex_ = nullptr;
+    tex_ = nullptr;  // the next dynamic batch rebinds its texture
 }
 
 void Renderer::end() {

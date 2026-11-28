@@ -34,7 +34,7 @@ Inst* firstMeeting(Inst* self, Inst* other, double x, double y, const Value& obj
     for (Inst* c : candidates(self, other, obj)) {
         if (c == self || !c->alive || !hasMask(c)) continue;
         ++gm::prof.boxTests;
-        if (overlap(a, boxAt(c, c->x, c->y))) return c;
+        if (overlap(a, boxAt(c, c->x, c->y)) && gm::masksOverlap(self, x, y, c, c->x, c->y)) return c;
     }
     return nullptr;
 }
@@ -46,7 +46,7 @@ bool solidAt(Inst* self, double x, double y) {
     for (Inst* c : gm::allInstances()) {
         if (c == self || !c->solid || !c->alive || !hasMask(c)) continue;
         ++gm::prof.boxTests;
-        if (overlap(a, boxAt(c, c->x, c->y))) return true;
+        if (overlap(a, boxAt(c, c->x, c->y)) && gm::masksOverlap(self, x, y, c, c->x, c->y)) return true;
     }
     return false;
 }
@@ -54,7 +54,7 @@ bool solidAt(Inst* self, double x, double y) {
 bool pointIn(Inst* c, double px, double py) {
     if (!hasMask(c)) return false;
     Box b = boxAt(c, c->x, c->y);
-    return px >= b.l && px < b.r && py >= b.t && py < b.b;
+    return px >= b.l && px < b.r && py >= b.t && py < b.b && gm::maskContains(c, px, py);
 }
 
 // Segment vs box (Liang-Barsky).
