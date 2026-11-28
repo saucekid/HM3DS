@@ -1040,6 +1040,18 @@ struct Snapshot {
     Inst global;
     View views[8];
     bool viewsEnabled = false;
+    // Kept (persistent) rooms as they stood at the save, and which rooms were persistent: loading a
+    // checkpoint on a lower floor must bring back the floors above as they were, while the pause
+    // menu's Restart (saved at the chapter card, before any floor) starts every floor fresh.
+    struct KeptRoom {
+        std::vector<Inst> active, inactive;
+        View views[8];
+        bool viewsEnabled = false;
+        int width = 0, height = 0, speed = 60;
+        uint32_t colour = 0;
+    };
+    std::unordered_map<int, KeptRoom> kept;
+    std::unordered_map<int, bool> roomPersistent;
 };
 std::map<std::string, Snapshot> gSnaps;
 std::string gPendingLoad;
@@ -1055,6 +1067,15 @@ void saveState(const std::string& key) {
     s.global = *G;
     for (int v = 0; v < 8; ++v) s.views[v] = views[v];
     s.viewsEnabled = viewsEnabled;
+    for (const auto& kv : W.stashes) {
+        Snapshot::KeptRoom& k = s.kept[kv.first];
+        for (Inst* i : kv.second.active) if (i->alive) k.active.push_back(*i);
+        for (Inst* i : kv.second.inactive) if (i->alive) k.inactive.push_back(*i);
+        for (int v = 0; v < 8; ++v) k.views[v] = kv.second.views[v];
+        k.viewsEnabled = kv.second.viewsEnabled;
+        k.width = kv.second.width; k.height = kv.second.height; k.speed = kv.second.speed; k.colour = kv.second.colour;
+    }
+    s.roomPersistent = W.roomPersistent;
 }
 
 bool requestLoadState(const std::string& key) {
@@ -1068,14 +1089,29 @@ static void applyLoad(const Snapshot& s) {
     for (Inst* i : std::vector<Inst*>(W.all)) { i->alive = false; removeFromLists(i); }
     for (Inst* i : W.inactive) i->alive = false;
     W.inactive.clear();
-    // Rooms kept since the save (the pause makes the level persistent) belong to the abandoned run:
-    // the original's Restart loads the state saved at the chapter card and replays the floor fresh.
+    // Kept rooms go back to how they stood at the save (see Snapshot::KeptRoom): rooms kept since
+    // then belong to the abandoned run, rooms kept before it come back as they were.
     for (auto& kv : W.stashes) {
         for (Inst* i : kv.second.active) i->alive = false;
         for (Inst* i : kv.second.inactive) i->alive = false;
     }
     W.stashes.clear();
-    W.roomPersistent.clear();
+    for (const auto& kv : s.kept) {
+        World::Stash& st = W.stashes[kv.first];
+        auto revive = [](const Inst& src) {
+            auto up = std::make_unique<Inst>(src);
+            Inst* i = up.get();
+            W.pool.push_back(std::move(up));
+            i->alive = true;
+            return i;
+        };
+        for (const Inst& i : kv.second.active) st.active.push_back(revive(i));
+        for (const Inst& i : kv.second.inactive) st.inactive.push_back(revive(i));
+        for (int v = 0; v < 8; ++v) st.views[v] = kv.second.views[v];
+        st.viewsEnabled = kv.second.viewsEnabled;
+        st.width = kv.second.width; st.height = kv.second.height; st.speed = kv.second.speed; st.colour = kv.second.colour;
+    }
+    W.roomPersistent = s.roomPersistent;
     RoomSetup rs;
     if (W.loader) W.loader(s.room, rs);  // room graphics (tiles, pages); instances come from the snapshot
     W.room = s.room; W.pendingRoom = -1; W.nextId = s.nextId;
