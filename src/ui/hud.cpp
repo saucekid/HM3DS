@@ -9,6 +9,7 @@
 #include "audio/audio.h"
 #include "gm/runtime.h"
 #include "gm_ids.h"
+#include "ui/devtools.h"
 #include "ui/prompts.h"
 
 namespace ui {
@@ -386,8 +387,18 @@ void Hud::changeSetting(int row, int dir, input::Input& in) {
 
 void Hud::pauseTouch(int x, int y, input::Input& in) {
     if (y < kTabH) {
-        tab_ = x < 160 ? 0 : 1;
+        tab_ = x < 100 ? 0 : x < 196 ? 1 : 2;
         listen_ = -1;
+        return;
+    }
+    if (tab_ == 2) {  // DEV: three action rows, then the read-only exit report
+        int row = (int)((y - kRowY0) / kSetRowH);
+        if (y < kRowY0 || row > 2) return;
+        if (row == 0) devtools::requestKillAll();
+        else if (row == 1) devtools::requestGoToExit();
+        else if (settings_) { settings_->devLine = !settings_->devLine; commit(in); }
+        flashRow_ = row;
+        flashUntil_ = frame_ + 8;
         return;
     }
     if (tab_ == 0) {
@@ -492,7 +503,8 @@ TouchActions Hud::handleTouch(input::Raw& raw, input::Input& in) {
         gm::Inst* p = first(objPause_);
         if (!p && objPauseUpd_ >= 0) p = first(objPauseUpd_);
         if (p && gm::getv(p, V_on).num() == 1 && gm::getv(p, V_fade).num() == 0) {
-            gm::setv(p, V_select, gm::Value(2.0));
+            // Quit: item 2 in objPause, item 3 in objPauseUpdated (Resume, Puzzle, Restart, Quit)
+            gm::setv(p, V_select, gm::Value(p->object == objPauseUpd_ ? 3.0 : 2.0));
             gm::setv(p, V_fade, gm::Value(1.0));
             menuRequested_ = false;
         }
@@ -525,9 +537,9 @@ void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
     const u32 rule = alpha(kWhite, 0x1C), accent = rgba(0x40, 0xC8, 0xC8);
     const float ts = 0.62f, rs = 0.62f;
     // tabs, left aligned; the active one in white with a thin underline
-    const char* tabs[2] = {"SETTINGS", "CONTROLS"};
-    const float tabX[2] = {14, 110};
-    for (int t = 0; t < 2; ++t) {
+    const char* tabs[3] = {"SETTINGS", "CONTROLS", "DEV"};
+    const float tabX[3] = {14, 110, 206};
+    for (int t = 0; t < 3; ++t) {
         bool on = tab_ == t;
         plain(r, tabs[t], tabX[t], 9, ts, on ? value : faint);
         if (on) {
@@ -557,6 +569,30 @@ void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
             plain(r, vals[i], kValMid, y0 + 8, rs, value, 1);
             plain(r, ">", 300, y0 + 8, rs, faint, 1);
             r.rect(14, y0 + kSetRowH - 1, 306, y0 + kSetRowH, rule);
+        }
+    } else if (tab_ == 2) {
+        const devtools::Blockers& b = devtools::blockers();
+        const bool queued = devtools::pending();
+        const char* names[3] = {"KILL ALL ENEMIES", "GO TO EXIT", "LIVE EXIT LINE"};
+        const char* vals[3] = {queued ? "ON RESUME" : "TAP", queued ? "ON RESUME" : "TAP",
+                               settings_ && settings_->devLine ? "ON" : "OFF"};
+        for (int i = 0; i < 3; ++i) {
+            float y0 = kRowY0 + i * kSetRowH;
+            if (flash && flashRow_ == i) r.rect(14, y0, 306, y0 + kSetRowH - 1, alpha(kWhite, 0x14));
+            plain(r, names[i], 16, y0 + 8, rs, label);
+            plain(r, vals[i], kValMid, y0 + 8, rs, i < 2 && queued ? accent : value, 1);
+            r.rect(14, y0 + kSetRowH - 1, 306, y0 + kSetRowH, rule);
+        }
+        // What the floor's exit is waiting for, as of the last frame of play.
+        float y = kRowY0 + 3 * kSetRowH + 6;
+        plain(r, b.valid ? "EXIT IS WAITING FOR" : "NO LEVEL RUNNING", 16, y, 0.5f, faint);
+        if (b.valid) {
+            char line[3][64];
+            snprintf(line[0], sizeof line[0], "ENEMIES %d   KNOCKED OUT %d   WAITERS ETC %d", b.enemy, b.knocked, b.misc);
+            snprintf(line[1], sizeof line[1], "FAT MEN %d   BOSSES %d   FILES %d   SHOTS %d", b.fatAlive, b.boss + b.bossgun,
+                     b.files, b.ebullet);
+            snprintf(line[2], sizeof line[2], "LEVEL DONE %d   ELEVATORS OPEN %d OF %d", b.done, b.elevatorsOpen, b.elevators);
+            for (int i = 0; i < 3; ++i) plain(r, line[i], 16, y + 16 + i * 16, 0.5f, value);
         }
     } else if (tab_ == 1) {
         for (int idx = 0; idx < 8; ++idx) {

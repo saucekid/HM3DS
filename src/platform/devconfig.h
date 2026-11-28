@@ -46,6 +46,8 @@ struct DevConfig {
     bool hasPlayerAt = false;
     unsigned playerAtFrame = 0;
     float playerAtX = 0, playerAtY = 0;
+    struct PlayerAt { unsigned frame; float x, y; };
+    std::vector<PlayerAt> playerAts;  // every player_at line (repeatable)
     // walk_from=<frame>  fake_pad only applies from this frame on
     unsigned walkFrom = 0;
     // recreate_player=<frame>  destroys objPlayerMouse and creates a new one in place (as executions do)
@@ -65,6 +67,13 @@ struct DevConfig {
     std::vector<std::string> watch;
     // dumpvars=objA,objB  all variables of the first 2 instances, in the run logs
     std::vector<std::string> dumpVars;
+    // spawn=<frame>:<obj>:<x>:<y>:<dir>:<speed>,...  dev-only: instance_create plus motion
+    // destroy=<frame>:<obj>,...  dev-only: instance_destroy every instance of obj
+    // level=<room>  dev-only: start that floor through the chapter card (rmChapter), as level select does
+    std::string level;
+    unsigned killAll = 0;  // killall=<frame>: the DEV tab's KILL ALL at that frame
+    struct Spawn { unsigned frame; std::string obj; float x, y, dir, speed; bool destroy; };
+    std::vector<Spawn> spawns;
     bool loaded = false;
 
     void load(const char* path);

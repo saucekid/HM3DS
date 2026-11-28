@@ -145,7 +145,7 @@ GMFUNC(surface_free) {
     if (!validSurf(i)) return Value();
     if (target == i) stopTarget();
     surfAlive[i] = false;
-    if (gm::bridge::surfaceClear) gm::bridge::surfaceClear(i, 0, 0);
+    if (gm::bridge::surfaceClear) gm::bridge::surfaceClear(i, 0, -1);  // alpha < 0: freed, release GPU copy
     return Value();
 }
 GMFUNC(surface_set_target) {

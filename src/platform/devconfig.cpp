@@ -20,6 +20,8 @@ void DevConfig::load(const char* path) {
         *eq = 0;
         const char *k = line, *v = eq + 1;
         if (!strcmp(k, "room")) room = v;
+        else if (!strcmp(k, "level")) level = v;
+        else if (!strcmp(k, "killall")) killAll = (unsigned)atoi(v);
         else if (!strcmp(k, "scale")) scaleMode = !strcmp(v, "crop") ? 0 : !strcmp(v, "fill") ? 1 : !strcmp(v, "fit") ? 2 : -1;
         else if (!strcmp(k, "angle")) angle = strtof(v, nullptr);
         else if (!strcmp(k, "zoom")) zoom = strtof(v, nullptr);
@@ -59,7 +61,10 @@ void DevConfig::load(const char* path) {
         }
         else if (!strcmp(k, "profile")) profile = atoi(v) != 0;
         else if (!strcmp(k, "player_at"))
+        {
             hasPlayerAt = sscanf(v, "%u:%f,%f", &playerAtFrame, &playerAtX, &playerAtY) == 3;
+            if (hasPlayerAt) playerAts.push_back({playerAtFrame, playerAtX, playerAtY});
+        }
         else if (!strcmp(k, "dumpvars")) {
             char buf[256];
             snprintf(buf, sizeof buf, "%s", v);
@@ -69,6 +74,16 @@ void DevConfig::load(const char* path) {
             char buf[256];
             snprintf(buf, sizeof buf, "%s", v);
             for (char* t = strtok(buf, ","); t; t = strtok(nullptr, ",")) watch.emplace_back(t);
+        }
+        else if (!strcmp(k, "spawn") || !strcmp(k, "destroy")) {
+            bool d = !strcmp(k, "destroy");
+            char buf[256];
+            snprintf(buf, sizeof buf, "%s", v);
+            for (char* t = strtok(buf, ","); t; t = strtok(nullptr, ",")) {
+                unsigned fr = 0; char name[64] = {0}; float x = 0, y = 0, dir = 0, sp = 0;
+                int n = sscanf(t, "%u:%63[^:]:%f:%f:%f:%f", &fr, name, &x, &y, &dir, &sp);
+                if (n >= 2) spawns.push_back({fr, name, x, y, dir, sp, d});
+            }
         }
         else if (!strcmp(k, "tap")) {  // tap=<frame>:<x>:<y>,...  touch held 4 frames
             char buf[256];

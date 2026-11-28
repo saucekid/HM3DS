@@ -3,6 +3,7 @@
 #include <3ds.h>
 #include <citro3d.h>
 
+#include <memory>
 #include <vector>
 
 // Batched textured-quad renderer for gameplay (sprites, tiles). One shader,
@@ -35,17 +36,30 @@ struct RecBatch {
     std::vector<Vertex> verts;
     RecBlend blend;
 };
-struct Recording {
-    std::vector<RecBatch> batches;
-    int vertCount = 0;
-    u32 clearColor = 0;  // C3D clear colour (0xRRGGBBAA) for render-to-texture surfaces
-    void clear() { batches.clear(); vertCount = 0; }
-};
-
 struct StaticBuffer {
     Vertex* verts = nullptr;  // linear memory
     int count = 0;
     void free();
+};
+
+// A recording's replay, kept in linear memory across frames (gore surfaces grow by appending), so
+// it is drawn from its own buffer instead of being copied into the per-frame vertex budget each frame.
+struct RecGpu {
+    StaticBuffer buf[2];      // ping-pong: a rebuild writes the buffer the GPU did not read last frame
+    int cap[2] = {0, 0};
+    int cur = 0;
+    std::vector<int> start;   // first vertex of each uploaded batch in buf[cur]
+    unsigned gen = ~0u;
+    float dx = 0, dy = 0, xs = 0, ys = 0;
+    u32 m = 0;
+};
+struct Recording {
+    std::vector<RecBatch> batches;
+    int vertCount = 0;
+    u32 clearColor = 0;  // C3D clear colour (0xRRGGBBAA) for render-to-texture surfaces
+    unsigned gen = 0;                 // bumped on clear: the GPU copy must be rebuilt
+    std::unique_ptr<RecGpu> gpu;
+    void clear() { batches.clear(); vertCount = 0; ++gen; }
 };
 
 class Renderer {
@@ -101,12 +115,18 @@ public:
     void stopRecord() { rec_ = nullptr; }
     bool recording() const { return rec_ != nullptr; }
     // Draws a recording translated/scaled, colour-multiplied (Vertex colour layout).
-    void replay(const Recording& rec, float dx, float dy, float xs, float ys, u32 colorMul);
+    void replay(Recording& rec, float dx, float dy, float xs, float ys, u32 colorMul);
     // Draws a recording with its own blend modes (render-to-texture surfaces); restores normal blend.
     void renderBlended(const Recording& rec);
     // Call once per frame after C3D_FrameBegin: every pass this frame appends to the same vertex
     // buffer, so a later pass (render-to-texture, bottom screen) never overwrites an earlier one.
-    void frameStart() { which_ ^= 1; used_ = batchStart_ = 0; }
+    // Frees a recording's GPU copy once the GPU can no longer be reading it.
+    void releaseGpu(Recording& rec);
+    void frameStart() {
+        collectRetired(); which_ ^= 1; lastUsed_ = used_; lastDropped_ = dropped_; lastCmds_ = (int)cmds_.size(); used_ = batchStart_ = dropped_ = 0; }
+    int lastUsed() const { return lastUsed_; }
+    int lastDropped() const { return lastDropped_; }
+    int lastCmds() const { return lastCmds_; }
 
     // Stats for the last finished frame.
     int drawCalls() const { return lastCalls_; }
@@ -150,7 +170,11 @@ private:
     C3D_AttrInfo attr_{};
     C3D_BufInfo dynInfo_{}, staticInfo_{};
     Vertex* buffers_[2] = {nullptr, nullptr};
-    int which_ = 0, maxVerts_ = 0, used_ = 0, batchStart_ = 0;
+    void retire(void* p);
+    void collectRetired();
+    struct Retired { void* p; int age; };
+    std::vector<Retired> retired_;
+    int which_ = 0, maxVerts_ = 0, used_ = 0, batchStart_ = 0, dropped_ = 0, lastUsed_ = 0, lastDropped_ = 0, lastCmds_ = 0;
     C3D_Tex* tex_ = nullptr;
     C3D_Tex white_{};
     bool active_ = false;  // between begin() and end(); draws outside are discarded (as in GM)

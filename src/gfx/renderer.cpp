@@ -1,3 +1,4 @@
+#include <cstring>
 #include "gfx/renderer.h"
 
 #include <cmath>
@@ -47,22 +48,78 @@ bool Renderer::record(const Vertex* v, int n) {
     return true;
 }
 
-void Renderer::replay(const Recording& rec, float dx, float dy, float xs, float ys, u32 m) {
-    if (!active_) return;
+void Renderer::retire(void* p) { if (p) retired_.push_back({p, 0}); }
+
+void Renderer::collectRetired() {
+    // Two frames of GPU work can still be in flight; free after three frame starts.
+    size_t k = 0;
+    for (Retired& r : retired_) {
+        if (++r.age > 3) linearFree(r.p);
+        else retired_[k++] = r;
+    }
+    retired_.resize(k);
+}
+
+void Renderer::releaseGpu(Recording& rec) {
+    if (!rec.gpu) return;
+    for (StaticBuffer& b : rec.gpu->buf) { retire(b.verts); b.verts = nullptr; b.count = 0; }
+    rec.gpu.reset();
+}
+
+void Renderer::replay(Recording& rec, float dx, float dy, float xs, float ys, u32 m) {
+    if (!active_ || rec.vertCount <= 0) return;
+    if (!rec.gpu) rec.gpu.reset(new RecGpu());
+    RecGpu& g = *rec.gpu;
+    // Appending is possible while the recording only grew at its end with the same transform: every
+    // uploaded batch but the last is unchanged, and new vertices go after the uploaded ones.
+    bool append = g.gen == rec.gen && g.dx == dx && g.dy == dy && g.xs == xs && g.ys == ys && g.m == m &&
+                  g.start.size() <= rec.batches.size();
+    int uploaded = g.buf[g.cur].count;
+    for (size_t bi = 0; append && bi + 1 < g.start.size(); ++bi)
+        append = (int)rec.batches[bi].verts.size() == g.start[bi + 1] - g.start[bi];
+    if (append && !g.start.empty())
+        append = (int)rec.batches[g.start.size() - 1].verts.size() >= uploaded - g.start.back();
+    if (!append) {
+        g.cur ^= 1;
+        g.buf[g.cur].count = uploaded = 0;
+        g.start.clear();
+        g.gen = rec.gen;
+        g.dx = dx; g.dy = dy; g.xs = xs; g.ys = ys; g.m = m;
+    }
+    StaticBuffer& sb = g.buf[g.cur];
+    if (rec.vertCount > g.cap[g.cur]) {
+        int cap = rec.vertCount + rec.vertCount / 2 + 600;
+        Vertex* nb = static_cast<Vertex*>(linearAlloc(sizeof(Vertex) * cap));
+        if (!nb) return;
+        if (uploaded) {
+            memcpy(nb, sb.verts, sizeof(Vertex) * uploaded);
+            GSPGPU_FlushDataCache(nb, sizeof(Vertex) * uploaded);
+        }
+        retire(sb.verts);
+        sb.verts = nb;
+        g.cap[g.cur] = cap;
+    }
     auto mul = [](u32 a, u32 b, int sh) { return ((((a >> sh) & 0xFF) * ((b >> sh) & 0xFF) + 127) / 255) << sh; };
-    for (const RecBatch& b : rec.batches) {
-        setTexture(b.tex);
-        int n = (int)b.verts.size();
-        if (used_ + n > maxVerts_) return;
-        Vertex* v = buffers_[which_] + used_;
-        for (int i = 0; i < n; ++i) {
-            Vertex o = b.verts[i];
+    const bool white = m == 0xFFFFFFFF;
+    int n0 = uploaded;
+    for (size_t bi = 0; bi < rec.batches.size(); ++bi) {
+        const std::vector<Vertex>& src = rec.batches[bi].verts;
+        int have = 0;
+        if (bi < g.start.size()) have = (bi + 1 < g.start.size() ? g.start[bi + 1] : uploaded) - g.start[bi];
+        else g.start.push_back(uploaded);
+        for (int i = have; i < (int)src.size(); ++i) {
+            Vertex o = src[i];
             o.x = dx + o.x * xs;
             o.y = dy + o.y * ys;
-            o.color = mul(o.color, m, 0) | mul(o.color, m, 8) | mul(o.color, m, 16) | mul(o.color, m, 24);
-            v[i] = o;
+            if (!white) o.color = mul(o.color, m, 0) | mul(o.color, m, 8) | mul(o.color, m, 16) | mul(o.color, m, 24);
+            sb.verts[uploaded++] = o;
         }
-        used_ += n;
+    }
+    if (uploaded > n0) GSPGPU_FlushDataCache(sb.verts + n0, sizeof(Vertex) * (uploaded - n0));
+    sb.count = uploaded;
+    for (size_t bi = 0; bi < g.start.size(); ++bi) {
+        int first = g.start[bi], end = bi + 1 < g.start.size() ? g.start[bi + 1] : uploaded;
+        drawStatic(sb, first, end - first, rec.batches[bi].tex);
     }
 }
 
@@ -73,7 +130,7 @@ void Renderer::renderBlended(const Recording& rec) {
         else setBlend(b.blend.mode);
         setTexture(b.tex);
         int n = (int)b.verts.size();
-        if (used_ + n > maxVerts_) break;
+        if (used_ + n > maxVerts_) { dropped_ += n; break; }
         Vertex* v = buffers_[which_] + used_;
         for (int i = 0; i < n; ++i) v[i] = b.verts[i];
         used_ += n;
@@ -85,7 +142,8 @@ void Renderer::tri(const float* p, const u32* c) {
     Vertex t[3];
     for (int i = 0; i < 3; ++i) t[i] = {p[2 * i], p[2 * i + 1], 0.5f, 0.5f, 0.5f, c[i]};
     if (rec_) { recTex_ = &white_; record(t, 3); return; }
-    if (!active_ || used_ + 3 > maxVerts_) return;
+    if (!active_) return;
+    if (used_ + 3 > maxVerts_) { dropped_ += 3; return; }
     setTexture(&white_);
     Vertex* v = buffers_[which_] + used_;
     for (int i = 0; i < 3; ++i) v[i] = t[i];
@@ -96,7 +154,8 @@ void Renderer::quad4(const float* p, const u32* c) {
     const Vertex tl{p[0], p[1], 0.5f, 0.5f, 0.5f, c[0]}, tr{p[2], p[3], 0.5f, 0.5f, 0.5f, c[1]};
     const Vertex bl{p[4], p[5], 0.5f, 0.5f, 0.5f, c[2]}, br{p[6], p[7], 0.5f, 0.5f, 0.5f, c[3]};
     if (rec_) { const Vertex q[6] = {tl, bl, br, tl, br, tr}; recTex_ = &white_; record(q, 6); return; }
-    if (!active_ || used_ + 6 > maxVerts_) return;
+    if (!active_) return;
+    if (used_ + 6 > maxVerts_) { dropped_ += 6; return; }
     setTexture(&white_);
     Vertex* v = buffers_[which_] + used_;
     v[0] = tl; v[1] = bl; v[2] = br;
@@ -202,6 +261,8 @@ void Renderer::fini() {
     shaderProgramFree(&program_);
     if (dvlb_) DVLB_Free(dvlb_);
     for (auto& b : buffers_) if (b) linearFree(b);
+    for (Retired& r : retired_) linearFree(r.p);
+    retired_.clear();
 }
 
 void Renderer::applyBaseState() {
@@ -386,7 +447,8 @@ void Renderer::quadUV(const float* p, const float* t, u32 c) {
     const Vertex tl{p[0], p[1], 0.5f, t[0], t[1], c}, tr{p[2], p[3], 0.5f, t[2], t[3], c};
     const Vertex bl{p[4], p[5], 0.5f, t[4], t[5], c}, br{p[6], p[7], 0.5f, t[6], t[7], c};
     if (rec_) { const Vertex q[6] = {tl, bl, br, tl, br, tr}; record(q, 6); return; }
-    if (!active_ || used_ + 6 > maxVerts_) return;
+    if (!active_) return;
+    if (used_ + 6 > maxVerts_) { dropped_ += 6; return; }
     Vertex* v = buffers_[which_] + used_;
     v[0] = tl; v[1] = bl; v[2] = br;
     v[3] = tl; v[4] = br; v[5] = tr;
@@ -397,7 +459,8 @@ void Renderer::quadUVC(const float* p, const float* t, const u32* c) {
     const Vertex tl{p[0], p[1], 0.5f, t[0], t[1], c[0]}, tr{p[2], p[3], 0.5f, t[2], t[3], c[1]};
     const Vertex bl{p[4], p[5], 0.5f, t[4], t[5], c[2]}, br{p[6], p[7], 0.5f, t[6], t[7], c[3]};
     if (rec_) { const Vertex q[6] = {tl, bl, br, tl, br, tr}; record(q, 6); return; }
-    if (!active_ || used_ + 6 > maxVerts_) return;
+    if (!active_) return;
+    if (used_ + 6 > maxVerts_) { dropped_ += 6; return; }
     Vertex* v = buffers_[which_] + used_;
     v[0] = tl; v[1] = bl; v[2] = br;
     v[3] = tl; v[4] = br; v[5] = tr;
@@ -408,7 +471,8 @@ void Renderer::quad(const float* p, float u0, float v0, float u1, float v1, u32 
     const Vertex tl{p[0], p[1], 0.5f, u0, v0, c}, tr{p[2], p[3], 0.5f, u1, v0, c};
     const Vertex bl{p[4], p[5], 0.5f, u0, v1, c}, br{p[6], p[7], 0.5f, u1, v1, c};
     if (rec_) { const Vertex q[6] = {tl, bl, br, tl, br, tr}; record(q, 6); return; }
-    if (!active_ || used_ + 6 > maxVerts_) return;  // frame budget exhausted: drop (visible in stats)
+    if (!active_) return;
+    if (used_ + 6 > maxVerts_) { dropped_ += 6; return; }  // frame budget exhausted: drop (visible in stats)
     Vertex* v = buffers_[which_] + used_;
     v[0] = tl; v[1] = bl; v[2] = br;
     v[3] = tl; v[4] = br; v[5] = tr;

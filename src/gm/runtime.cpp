@@ -970,6 +970,14 @@ static void applyLoad(const Snapshot& s) {
     for (Inst* i : std::vector<Inst*>(W.all)) { i->alive = false; removeFromLists(i); }
     for (Inst* i : W.inactive) i->alive = false;
     W.inactive.clear();
+    // Rooms kept since the save (the pause makes the level persistent) belong to the abandoned run:
+    // the original's Restart loads the state saved at the chapter card and replays the floor fresh.
+    for (auto& kv : W.stashes) {
+        for (Inst* i : kv.second.active) i->alive = false;
+        for (Inst* i : kv.second.inactive) i->alive = false;
+    }
+    W.stashes.clear();
+    W.roomPersistent.clear();
     RoomSetup rs;
     if (W.loader) W.loader(s.room, rs);  // room graphics (tiles, pages); instances come from the snapshot
     W.room = s.room; W.pendingRoom = -1; W.nextId = s.nextId;

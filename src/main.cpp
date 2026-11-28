@@ -25,6 +25,7 @@
 #include "gen_builtins.h"
 namespace gm { Value f_instance_place(Inst* self, Inst* other, Args args); }  // defined in fn_world.cpp
 #include "input/input.h"
+#include "ui/devtools.h"
 #include "ui/hud.h"
 #include "ui/settings.h"
 #include "ui/prompts.h"
@@ -237,6 +238,7 @@ void bridgeSurfaceClear(int i, uint32_t bgr, double a) {
     if (i < 0) return;
     gfx::Recording& r = surfaceRec(i);
     r.clear();
+    if (a < 0) { gRenderer->releaseGpu(r); return; }  // surface_free
     u32 al = a <= 0 ? 0 : a >= 1 ? 255 : (u32)(a * 255 + 0.5);
     r.clearColor = ((bgr & 0xFF) << 24) | (((bgr >> 8) & 0xFF) << 16) | (((bgr >> 16) & 0xFF) << 8) | al;
 }
@@ -536,14 +538,24 @@ int main() {
     }
     // Normal boot: the game's first room (room order index 0), exactly like the original start-up.
     // dev.ini room=<name> jumps straight to a room after running the title's global initialisation.
-    const bool devJump = !dev.room.empty() && dev.room != "boot";
-    int room = devJump ? std::max(0, names.find("rooms", dev.room.c_str())) : 0;
+    const bool devLevel = !dev.level.empty() && names.find("rooms", dev.level.c_str()) >= 0;
+    const bool devJump = devLevel || (!dev.room.empty() && dev.room != "boot");
+    int room = devLevel ? std::max(0, names.find("rooms", "rmChapter"))
+             : devJump ? std::max(0, names.find("rooms", dev.room.c_str())) : 0;
     u64 bootT0 = svcGetSystemTick();
     if (ok) {
         bootLog("runtime init");
         if (devJump) {
             int title = names.find("objects", "objTitleUpdated");
+            int game = names.find("objects", "objGame");  // rmEnableSteam's persistent controller
+            if (game >= 0) gm::bootCreate(game);           // (isUpdated: the pause menu with Restart)
             if (title >= 0) gm::bootCreate(title);   // original global/control initialisation
+            if (devLevel) {  // what scrLoadLevel sets before level select goes to rmChapter
+                gm::setv(gm::G, V_level, gm::Value((double)names.find("rooms", dev.level.c_str())));
+                gm::setv(gm::G, V_title, gm::Value(std::string("DEV")));
+                gm::setv(gm::G, V_pretitle, gm::Value(std::string("TEST CHAPTER")));
+                gm::setv(gm::G, V_sequence, gm::Value((double)room));
+            }
             bootLog("title create done");
         }
         if (dev.tracing(0)) gm::traceHook = bootLog;  // dev: trace the boot room entry too
@@ -555,9 +567,11 @@ int main() {
     int playerObj = names.find("objects", "objPlayer");
     int bgColorObj = names.find("objects", "objBackgroundColor");  // paints the "outside" gradient
     int pauseRoom = names.find("rooms", "rmPause");
+    int pauseOld = names.find("objects", "objPause"), pauseUpd = names.find("objects", "objPauseUpdated");
     int partTitleObj = names.find("objects", "objPartTitle");  // chapter cards ("PART ONE: ...")
     ui::Hud hud;
     bool hudOk = ok && hud.init(names, bank, fonts);
+    devtools::init(names);
     C3D_Mtx bottomMvp;  // 320x240 bottom screen, pixel coordinates
     Mtx_OrthoTilt(&bottomMvp, 0.f, 320.f, 240.f, 0.f, 0.f, 1.f, true);
 
@@ -605,8 +619,21 @@ int main() {
         cam.viewW = (float)v0.w;
         cam.viewH = (float)v0.h;
         bridgeInput(in, raw, cam, touch);
-        if (dev.hasPlayerAt && frame == dev.playerAtFrame) {
-            for (gm::Inst* p : gm::instancesOf(playerObj)) { p->x = p->xprevious = dev.playerAtX; p->y = p->yprevious = dev.playerAtY; }
+        for (const auto& pa : dev.playerAts) if (frame == pa.frame) {
+            for (gm::Inst* p : gm::instancesOf(playerObj)) { p->x = p->xprevious = pa.x; p->y = p->yprevious = pa.y; }
+        }
+        for (const auto& sp : dev.spawns) {
+            if (sp.frame != frame) continue;
+            int o = names.find("objects", sp.obj.c_str());
+            if (o < 0) continue;
+            if (sp.destroy) {
+                std::vector<gm::Inst*> v = gm::instancesOf(o);
+                for (gm::Inst* i : v) if (i->alive) gm::instanceDestroy(i);
+            } else if (gm::Inst* i = gm::instanceCreate(sp.x, sp.y, o)) {
+                i->direction = sp.dir; i->speed = sp.speed; i->image_angle = sp.dir;
+                i->hspeed = std::cos(sp.dir * 3.14159265 / 180.0) * sp.speed;
+                i->vspeed = -std::sin(sp.dir * 3.14159265 / 180.0) * sp.speed;
+            }
         }
         if (dev.recreatePlayer && frame == dev.recreatePlayer) {  // dev: what a ground kill does to the player
             int pm = names.find("objects", "objPlayerMouse");
@@ -620,7 +647,22 @@ int main() {
         }
         u64 tl = svcGetSystemTick();
         if (frame < 5 || frame % 30 == 0 || dev.tracing(frame)) { char b[32]; snprintf(b, sizeof b, "frame %lu step", (unsigned long)frame); bootLog(b); }
+        if (dev.killAll && frame == dev.killAll) devtools::requestKillAll();
+        if (ok) devtools::runPending();  // pause panel DEV actions (once the level is running)
         if (ok) gm::step();
+        // The pause menu with RESTART: objPause swaps itself for objPauseUpdated when objGame.isUpdated,
+        // but objGame (rmEnableSteam's controller) is not always around; do the same swap here.
+        if (ok && pauseOld >= 0 && pauseUpd >= 0) {
+            std::vector<gm::Inst*> olds;
+            for (gm::Inst* i : gm::instancesOf(pauseOld)) if (i->object == pauseOld) olds.push_back(i);
+            for (gm::Inst* i : olds) {
+                double x = i->x, y = i->y;
+                gm::instanceDestroy(i, false);
+                gm::instanceCreate(x, y, pauseUpd);
+            }
+        }
+        if (ok) devtools::meleeAssist();
+        if (ok) devtools::update(!gm::instancesOf(playerObj).empty());
         float logicMs = ticksToMs(svcGetSystemTick() - tl);
         if (frame < 4 || dev.tracing(frame)) bootLog("  logic done");
         ++frame;
@@ -750,14 +792,24 @@ int main() {
         int cur = gm::currentRoom();
         snprintf(hdr, sizeof hdr, "%s  logic %.2f ms  draw %.2f ms", cur >= 0 ? rooms[cur].c_str() : "?",
                  logicAvg, drawAvg);
-        if (userSettings.perfInfo) {  // frame-info bar: Settings > PERF INFO (off by default)
-            C2D_DrawRectSolid(0, 0, 0.8f, 400, 13, C2D_Color32(0, 0, 0, 0xA0));
-            drawText(textBuf, hdr, 3, 1, 0.4f, 0xFFFFFFFF);
-        }
-        if (stereoOn && userSettings.perfInfo) {  // the dev line in both eyes, on the screen plane
+        // Dev lines: PERF INFO (frame times) and the DEV tab's live exit line (what the exit waits for).
+        std::string exitLine = userSettings.devLine ? devtools::blockersLine() : std::string();
+        auto drawDevLines = [&]() {
+            float y = 0;
+            if (userSettings.perfInfo) {
+                C2D_DrawRectSolid(0, y, 0.8f, 400, 13, C2D_Color32(0, 0, 0, 0xA0));
+                drawText(textBuf, hdr, 3, y + 1, 0.4f, 0xFFFFFFFF);
+                y += 13;
+            }
+            if (!exitLine.empty()) {
+                C2D_DrawRectSolid(0, y, 0.8f, 400, 13, C2D_Color32(0, 0, 0, 0xA0));
+                drawText(textBuf, exitLine.c_str(), 3, y + 1, 0.4f, 0xFF80FFFF);
+            }
+        };
+        drawDevLines();
+        if (stereoOn && (userSettings.perfInfo || !exitLine.empty())) {  // both eyes, on the screen plane
             C2D_SceneBegin(topRight);
-            C2D_DrawRectSolid(0, 0, 0.8f, 400, 13, C2D_Color32(0, 0, 0, 0xA0));
-            drawText(textBuf, hdr, 3, 1, 0.4f, 0xFFFFFFFF);
+            drawDevLines();
         }
 
         // ---- bottom screen: HUD (original fonts/sprites + imitation UI) through the batcher ----
@@ -866,6 +918,13 @@ int main() {
                 fprintf(f, "%s\nlogic avg %.2f ms, draw avg %.2f ms\nlast room load %.1f ms\n", info, logicAvg,
                         drawAvg, gLastRoomLoadMs);
                 fprintf(f, "player overlaps %d solid instance(s)\n", overlappingSolids(pl));
+                fprintf(f, "%s\n", devtools::blockersLine().c_str());
+                fprintf(f, "verts last frame %d, dropped %d, cmds %d\n", renderer.lastUsed(), renderer.lastDropped(),
+                        renderer.lastCmds());
+                for (size_t si = 0; si < gSurfaces.size(); ++si)
+                    if (gSurfaces[si].vertCount)
+                        fprintf(f, "surface %u: %d recorded verts in %u batches\n", (unsigned)si,
+                                gSurfaces[si].vertCount, (unsigned)gSurfaces[si].batches.size());
                 for (const auto& w : dev.watch) {
                     if (w == "*") {  // every object with live instances (direct instances only)
                         const auto& on = names.section("objects");
@@ -880,7 +939,7 @@ int main() {
                     int o = names.find("objects", w.c_str());
                     const auto& v = o >= 0 ? gm::instancesOf(o) : std::vector<gm::Inst*>();
                     fprintf(f, "watch %s: %d", w.c_str(), o >= 0 ? (int)v.size() : -1);
-                    for (size_t k = 0; k < v.size() && k < 3; ++k)
+                    for (size_t k = 0; k < v.size() && k < 8; ++k)
                         fprintf(f, "  [%.0f,%.0f path %d spr %d]", v[k]->x, v[k]->y, (int)v[k]->path_index, v[k]->sprite_index);
                     fputc('\n', f);
                 }

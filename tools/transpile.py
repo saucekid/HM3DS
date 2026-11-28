@@ -48,6 +48,20 @@ def implemented_builtins(runtime_dir):
     return names
 
 
+# Port readability tweaks applied to the game's source text before transpiling: {object: [(old, new)]}.
+# Each `old` must match exactly; a miss is reported so a changed source can't silently drop a patch.
+SOURCE_PATCHES = {
+    # The floor's location name ("Brickell Metro Station") under the car at level start: fntDate is
+    # tiny on the 3DS top screen, so draw it at twice the size (shadow offset doubled to match).
+    "objEffector": [
+        ("draw_text(view_wview[0]/2+1,view_hview[0]*0.7+1,leveltitle)",
+         "draw_text_transformed(view_wview[0]/2+2,view_hview[0]*0.7+2,leveltitle,2,2,0)"),
+        ("draw_text(view_wview[0]/2,view_hview[0]*0.7,leveltitle)",
+         "draw_text_transformed(view_wview[0]/2,view_hview[0]*0.7,leveltitle,2,2,0)"),
+    ],
+}
+
+
 def actions_of(event):
     """Yields ('code', src) | ('script', name, [arg exprs]) | ('ifvar', var, value, op, isnot)."""
     for act in event.iter("action"):
@@ -153,6 +167,7 @@ def main():
 
     # ---- objects ----
     obj_chunks, obj_tables, decls, draw_cull = [], [], [], []
+    patched = set()
     for oi, on in enumerate(obj_names):
         root = ET.parse(os.path.join(proj, "objects", on + ".object.gmx")).getroot()
         parent = root.findtext("parentName")
@@ -177,8 +192,13 @@ def main():
                 if a[0] == "code":
                     an = f"a_{oi}_{et}_{en}_{ai}"
                     u = Unit(prog, "event")
+                    src = a[1]
+                    for old, new in SOURCE_PATCHES.get(on, []):
+                        if old in src:
+                            src = src.replace(old, new)
+                            patched.add((on, old))
                     try:
-                        code.append(u.function(parse(a[1]), f"static void {an}(gm::Inst* self, gm::Inst* other)",
+                        code.append(u.function(parse(src), f"static void {an}(gm::Inst* self, gm::Inst* other)",
                                                f"{on} event {et}/{en} action {ai}"))
                     except Exception as e:  # noqa: BLE001
                         report["errors"].append(f"{on} {et}/{en}/{ai}: {e}")
@@ -210,6 +230,12 @@ def main():
         if oi % CHUNK == 0:
             obj_chunks.append([])
         obj_chunks[-1].append(f"// ===== {on}\n" + "\n".join(code))
+
+    for on, pats in SOURCE_PATCHES.items():
+        for old, _ in pats:
+            if (on, old) not in patched:
+                report["errors"].append(f"source patch not applied ({on}): {old}")
+                print(f"WARNING: source patch not applied ({on}): {old}")
 
     # ---- rooms: creation code + instance creation code (same numbering as extract.py) ----
     room_names = names["rooms"]
