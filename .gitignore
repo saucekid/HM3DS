@@ -1,0 +1,31 @@
+# Game data: never commit. It is extracted at build time from the user's own copy.
+HotlineMiami.gmx/
+source/
+data.win
+*.gmk
+*.gm81
+*.gmx
+assets_extracted/
+romfs/
+build/
+
+# Screenshots that show game art stay local
+docs/evidence/local/
+
+tools/.venv/
+__pycache__/
+
+# Build outputs
+*.3dsx
+*.cia
+*.smdh
+*.elf
+*.t3x
+
+# Compiled objects (include the transpiled game code) and generated/debug files
+obj/
+*.o
+*.d
+*.raw
+*.bnr
+*.wav

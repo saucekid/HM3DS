@@ -1,0 +1,55 @@
+#include "ui/settings.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "audio/audio.h"
+
+namespace ui {
+
+const char* scaleLabel(int v) { return v == 0 ? "CROP 1:1" : v == 2 ? "FIT" : "FILL"; }
+const char* smoothingLabel(int v) { return v == 0 ? "OFF" : v == 2 ? "HIGH" : "LOW"; }
+const char* assistLabel(int v) { return v == 0 ? "OFF" : "LOCK-ON"; }
+
+bool Settings::load(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    char line[96];
+    while (fgets(line, sizeof line, f)) {
+        char* eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        int v = atoi(eq + 1);
+        if (!strcmp(line, "scale")) scale = std::clamp(v, 0, 2);
+        else if (!strcmp(line, "smoothing")) smoothing = std::clamp(v, 0, 2);
+        else if (!strcmp(line, "assist")) assist = std::clamp(v, 0, 1);
+        else if (!strcmp(line, "followmove")) followMove = v != 0;
+        else if (!strcmp(line, "deadzone")) deadzonePct = std::clamp(v, 5, 45);
+        else if (!strcmp(line, "volume")) volumePct = std::clamp(v, 0, 100);
+        else if (!strcmp(line, "perfinfo")) perfInfo = v != 0;
+    }
+    fclose(f);
+    return true;
+}
+
+bool Settings::save(const char* path) const {
+    FILE* f = fopen(path, "w");
+    if (!f) return false;
+    fprintf(f, "scale=%d\nsmoothing=%d\nassist=%d\nfollowmove=%d\ndeadzone=%d\nvolume=%d\nperfinfo=%d\n", scale,
+            smoothing, assist, followMove ? 1 : 0, deadzonePct, volumePct, perfInfo ? 1 : 0);
+    fclose(f);
+    return true;
+}
+
+void Settings::apply(input::Input& in, gfx::Camera& cam) const {
+    cam.mode = (gfx::ScaleMode)scale;
+    in.settings.smoothTau = smoothing == 0 ? 0.f : smoothing == 2 ? 0.090f : 0.040f;
+    in.settings.aimAssist = assist;
+    in.settings.aimFollowsMove = followMove;
+    in.settings.stickDeadzone = deadzonePct / 100.f;
+    audio::setMasterGain(volumePct / 100.f);
+}
+
+} // namespace ui

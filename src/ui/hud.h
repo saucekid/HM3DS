@@ -1,0 +1,110 @@
+#pragma once
+
+#include <3ds.h>
+
+#include <string>
+#include <vector>
+
+#include "assets/fonts.h"
+#include "assets/sprites.h"
+#include "assets/tables.h"
+#include "gfx/renderer.h"
+#include "gfx/camera.h"
+#include "input/input.h"
+#include "ui/settings.h"
+
+// Bottom screen (docs/ui-map.md): an original synthwave-style panel in the game's neon palette.
+//  - A glowing touch-aim pad fills most of the screen over a gradient and a scrolling
+//    perspective grid; the aim marker is the game's own cursor sprite.
+//  - Top strip: equipped weapon with exact ammo (count + pips) and a live combo badge.
+//  - Footer: now-playing ticker with an animated equaliser (from the audio mixer).
+//  - Dead: a glowing restart button labelled with the bound 3DS button (only while dead).
+//  - Mask select happens on the top screen (the game's own menu); here the pad dims with a hint.
+//  - Paused (the game's objPause is up on the top screen): a two-tab touch panel, SETTINGS
+//    (scale, aim smoothing, aim assist, aim follows movement, C-stick deadzone, volume) and
+//    CONTROLS (tap an action, then press the 3DS button for it; reset defaults). Saved to SD.
+// Points stay on the top screen, drawn by the game's own HUD as in the original.
+namespace ui {
+
+// Touch results the main loop feeds into the game's input bridge (keys the original reads).
+struct TouchActions {
+    bool restartPressed = false;  // -> 'R' (the game's restart key)
+    bool maskPrev = false;        // unused (mask select is on the top screen)
+    bool maskNext = false;
+    bool wearPressed = false;
+    bool cutscene = false;        // dialogue or story scene: A also clicks (advances text, interacts)
+    bool menuBack = false;        // menu room, not the title's top level: B also sends Escape (back)
+    bool exitGame = false;        // unused (the pause button now returns to the main menu)
+};
+
+class Hud {
+public:
+    bool init(const assets::Names& names, assets::SpriteBank& bank, assets::FontBank& fonts);
+    // Settings the pause panel edits; applied live and saved to the given paths.
+    void attach(Settings* settings, gfx::Camera* cam, const char* settingsPath, const char* controlsPath);
+    // Call before input::Input::update: while a remap is listening, raw.keys are consumed here.
+    TouchActions handleTouch(input::Raw& raw, input::Input& in);
+    void draw(gfx::Renderer& r, u32 frame, const input::Input& in);
+    // In menus the bottom screen shows the top screen's reflection: main copies the lower half of the
+    // finished top frame into this texture each frame while inMenu() is true.
+    bool inMenu() const { return mode() == Menu; }
+    // A dialogue/cutscene object is active: the bottom screen goes black and A also advances text.
+    bool inCutscene() const { return mode() == Cutscene; }
+    // skip: dark rows at the bottom edge of the top screen to start the mirror above
+    void setReflection(C3D_Tex* tex, int skip = 0) { reflect_ = tex; reflectSkip_ = skip; }
+    // Gameplay: main draws the level's floor tiles under the pad; this says where to centre it.
+    bool floorFocus(float& x, float& y) const;
+    void setFloor(bool drawn) { floor_ = drawn; }
+
+private:
+    enum Mode { Play, MaskSelect, Dead, Paused, Menu, Cutscene };
+    Mode mode() const;
+    void text(gfx::Renderer& r, int font, float x, float y, const char* s, float scale, u32 color,
+              int halign = 0, float angle = 0);
+    void drawBackground(gfx::Renderer& r, u32 frame);
+    void drawStrip(gfx::Renderer& r, u32 frame);
+    void drawPad(gfx::Renderer& r, u32 frame, const input::Input& in, bool dim);
+    void drawMaskHint(gfx::Renderer& r, u32 frame, const input::Input& in);
+    void drawRestart(gfx::Renderer& r, u32 frame, const input::Input& in);
+    void drawFooter(gfx::Renderer& r, u32 frame);
+    void drawOverlay(gfx::Renderer& r, u32 frame);
+    void drawPause(gfx::Renderer& r, u32 frame, const input::Input& in);
+    void drawMenu(gfx::Renderer& r, u32 frame, const input::Input& in);
+    void pauseTouch(int x, int y, input::Input& in);
+    void changeSetting(int row, int dir, input::Input& in);
+    void commit(input::Input& in);
+    bool isMenuRoom() const;
+    void plain(gfx::Renderer& r, const char* s, float x, float y, float scale, u32 color, int halign = 0);
+    void drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy);
+    int uiFont() const { return fntUi_ >= 0 ? fntUi_ : fntOsd_; }
+
+    const assets::Names* names_ = nullptr;
+    assets::SpriteBank* bank_ = nullptr;
+    assets::FontBank* fonts_ = nullptr;
+    int fntBig_ = -1, fntOsd_ = -1, fntMenu_ = -1, fntUi_ = -1, fntUnlock_ = -1;
+    int objPlayer_ = -1, objPlayerDead_ = -1, objMaskMenu_ = -1;
+    // The game's own sprites used here (from the user's extracted copy)
+    int sprCursor_ = -1, sprCursorAction_ = -1, sprNoise_ = -1, sprScanlines_ = -1;
+    bool touchHeld_ = false;
+    bool restartDown_ = false;
+    int objPause_ = -1, objPauseUpd_ = -1;
+    std::vector<int> cutsceneObjs_, storyPlayers_, titleObjs_;
+    int sprAim_ = -1;
+    std::string lastWeapon_ = "UNARMED";  // shown while a non-weapon attack animation plays
+    bool floor_ = false, exitRequested_ = false, menuRequested_ = false;
+    u32 exitArmedUntil_ = 0;
+    Settings* settings_ = nullptr;
+    gfx::Camera* cam_ = nullptr;
+    const char* settingsPath_ = nullptr;
+    const char* controlsPath_ = nullptr;
+    int tab_ = 0;            // 0 settings, 1 controls
+    int listen_ = -1;        // action waiting for a button, or -1
+    u32 prevKeys_ = 0;
+    bool swallow_ = false;   // keys held through a remap don't reach the game
+    int flashRow_ = -1;      // row last touched (brief highlight)
+    u32 flashUntil_ = 0, frame_ = 0;
+    C3D_Tex* reflect_ = nullptr;
+    int reflectSkip_ = 0;
+};
+
+} // namespace ui

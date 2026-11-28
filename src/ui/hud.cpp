@@ -1,0 +1,581 @@
+#include "ui/hud.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "audio/audio.h"
+#include "gm/runtime.h"
+#include "gm_ids.h"
+#include "ui/prompts.h"
+
+namespace ui {
+namespace {
+
+constexpr u32 rgba(u8 r, u8 g, u8 b, u8 a = 255) { return r | (g << 8) | (b << 16) | ((u32)a << 24); }
+constexpr u32 kAqua = rgba(0x00, 0xFF, 0xFF), kFuchsia = rgba(0xFF, 0x00, 0xFF), kMaroon = rgba(0x80, 0x00, 0x00);
+constexpr u32 kWhite = rgba(0xFF, 0xFF, 0xFF), kBlack = rgba(0x00, 0x00, 0x00);
+constexpr u32 kSkyTop = rgba(0x10, 0x02, 0x24), kSkyBottom = rgba(0x3C, 0x04, 0x3A), kHot = rgba(0xFF, 0x3A, 0x8C);
+
+// Geometry (320x240).
+constexpr float kStripH = 30, kFootY = 222;
+constexpr float kPadX = 160, kPadY = 126, kPadR = 86;
+constexpr float kBtnX0 = 40, kBtnY0 = 66, kBtnX1 = 280, kBtnY1 = 188;
+
+u32 alpha(u32 c, u8 a) { return (c & 0x00FFFFFF) | ((u32)a << 24); }
+
+gm::Inst* first(int object) {
+    const auto& v = gm::instancesOf(object);
+    return v.empty() ? nullptr : v.front();
+}
+
+std::string upper(std::string s) {
+    for (char& c : s) c = (char)toupper((unsigned char)c);
+    return s;
+}
+
+std::string weaponName(const assets::SpriteBank& bank, int sprite) {
+    if (sprite < 0 || sprite >= bank.count()) return "";
+    std::string n = bank.name(sprite);
+    for (const char* pre : {"sprPWalk", "sprPAttack"})
+        if (n.compare(0, strlen(pre), pre) == 0) {
+            std::string w = upper(n.substr(strlen(pre)));
+            // Bare hands: the walk (Unarmed, Unarmed2) and punch animations are not weapons.
+            if (w.rfind("UNARMED", 0) == 0 || w == "PUNCH") return "UNARMED";
+            return w;
+        }
+    return "";
+}
+
+// Radial gradient disc (centre colour -> edge colour).
+void disc(gfx::Renderer& r, float cx, float cy, float rad, u32 inner, u32 outer, int seg = 48) {
+    for (int k = 0; k < seg; ++k) {
+        float a0 = k * 2 * (float)M_PI / seg, a1 = (k + 1) * 2 * (float)M_PI / seg;
+        const float t[6] = {cx, cy, cx + rad * std::cos(a0), cy + rad * std::sin(a0), cx + rad * std::cos(a1),
+                            cy + rad * std::sin(a1)};
+        const u32 c[3] = {inner, outer, outer};
+        r.tri(t, c);
+    }
+}
+
+// Ring (annulus) between two radii, optionally only some arcs (for rotating segments).
+void ring(gfx::Renderer& r, float cx, float cy, float r0, float r1, u32 c0, u32 c1, int seg = 64,
+          float start = 0, int every = 1, int on = 1) {
+    for (int k = 0; k < seg; ++k) {
+        if (k % every >= on) continue;
+        float a0 = start + k * 2 * (float)M_PI / seg, a1 = start + (k + 1) * 2 * (float)M_PI / seg;
+        const float p[8] = {cx + r1 * std::cos(a0), cy + r1 * std::sin(a0), cx + r1 * std::cos(a1), cy + r1 * std::sin(a1),
+                            cx + r0 * std::cos(a0), cy + r0 * std::sin(a0), cx + r0 * std::cos(a1), cy + r0 * std::sin(a1)};
+        const u32 c[4] = {c1, c1, c0, c0};
+        r.quad4(p, c);
+    }
+}
+
+
+} // namespace
+
+bool Hud::init(const assets::Names& names, assets::SpriteBank& bank, assets::FontBank& fonts) {
+    names_ = &names;
+    bank_ = &bank;
+    fonts_ = &fonts;
+    fntBig_ = names.find("fonts", "fntScore");
+    fntOsd_ = names.find("fonts", "fntScoreUpdate");
+    fntMenu_ = names.find("fonts", "fntMenu");
+    fntUi_ = names.find("fonts", "fntPointShow");
+    fntUnlock_ = names.find("fonts", "fntUnlock");  // the pause screen's heading font
+    objPlayer_ = names.find("objects", "objPlayer");
+    objPlayerDead_ = names.find("objects", "objPlayerDead");
+    objMaskMenu_ = names.find("objects", "objMaskMenu");
+    objPause_ = names.find("objects", "objPause");
+    objPauseUpd_ = names.find("objects", "objPauseUpdated");
+    for (const char* n : {"objPhoneConversation", "objDoctorTalk", "objHospitalTalk", "objPoliceTalk",
+                          "objFinalDialogue", "objFinalDialogue2"}) {
+        int o = names.find("objects", n);
+        if (o >= 0) cutsceneObjs_.push_back(o);
+    }
+    sprCursor_ = bank.find("sprCursor");
+    sprAim_ = bank.find("sprAim");
+    for (const char* n : {"objTitleUpdated", "objTitle"}) {
+        int o = names.find("objects", n);
+        if (o >= 0) titleObjs_.push_back(o);
+    }
+    for (const char* n : {"objPlayerMouseHouse", "objPlayerHospital"}) {
+        int o = names.find("objects", n);
+        if (o >= 0) storyPlayers_.push_back(o);
+    }
+    sprCursorAction_ = bank.find("sprCursorAction");
+    sprNoise_ = bank.find("sprNoise");
+    sprScanlines_ = bank.find("sprScanlines");
+    return fntOsd_ >= 0 && fntBig_ >= 0;
+}
+
+void Hud::text(gfx::Renderer& r, int font, float x, float y, const char* s, float scale, u32 color, int halign,
+               float angle) {
+    fonts_->draw(r, *bank_, font, x + 2, y + 2, s, scale, scale, angle, kMaroon, halign, 0);
+    fonts_->draw(r, *bank_, font, x, y, s, scale, scale, angle, color, halign, 0);
+}
+
+// Animated title in the style of the pause screen's heading: each letter is a stack of copies
+// shading from dark teal to white and rising slightly, with the stack height of each letter
+// swelling and shrinking in a wave that travels across the word.
+void Hud::drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy) {
+    int font = fntUnlock_ >= 0 ? fntUnlock_ : uiFont();
+    const float sc = 0.9f;
+    std::string s(text);
+    float total = 0, th = 0;
+    std::vector<float> adv(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        float w, h;
+        fonts_->measure(font, s.substr(i, 1), w, h);
+        adv[i] = w * sc;
+        total += adv[i];
+        th = std::max(th, h * sc);
+    }
+    float x = cx - total / 2, t = frame * 0.12f;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != ' ') {
+            int layers = 5 + (int)std::lround(4 * std::cos(t + i * 1.05f));
+            for (int k = 0; k < layers; ++k) {
+                float f = layers > 1 ? (float)k / (layers - 1) : 1.f;  // 0 = deepest copy, 1 = top
+                u8 rC = (u8)(0x00 + (0xFF - 0x00) * f), gC = (u8)(0x80 + (0xFF - 0x80) * f),
+                   bC = (u8)(0x80 + (0xFF - 0x80) * f);
+                float s2 = sc * (1 + k * 0.01f);
+                fonts_->draw(r, *bank_, font, x, cy - th / 2 - k * 0.8f, s.substr(i, 1).c_str(), s2, s2, 0,
+                             rgba(rC, gC, bC), 0, 0);
+            }
+        }
+        x += adv[i];
+    }
+}
+
+void Hud::plain(gfx::Renderer& r, const char* s, float x, float y, float scale, u32 color, int halign) {
+    fonts_->draw(r, *bank_, uiFont(), x, y, s, scale, scale, 0, color, halign, 0);
+}
+
+void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    Mode m = mode();
+    frame_ = frame;
+    if (m == Paused) {  // plain black like the game's pause screen above, so both read as one
+        r.rect(0, 0, 320, 240, kBlack);
+        drawPause(r, frame, in);
+        return;
+    }
+    if (m == Menu) {
+        drawMenu(r, frame, in);
+        return;
+    }
+    if (m == MaskSelect) {  // black, one animated line: the choice happens in the game's menu on top
+        r.rect(0, 0, 320, 240, kBlack);
+        drawTitleWave(r, frame, "PICK A MASK", 160, 120);
+        return;
+    }
+    if (m == Cutscene) {  // plain black: nothing competes with the story on the top screen
+        r.rect(0, 0, 320, 240, kBlack);
+        return;
+    }
+    if (floor_) r.rect(0, 0, 320, 240, rgba(0x0A, 0x02, 0x16, 0x88));  // the level's floor, dimmed
+    else drawBackground(r, frame);
+    drawStrip(r, frame);
+    drawPad(r, frame, in, m != Play);
+    if (m == MaskSelect) drawMaskHint(r, frame, in);
+    drawOverlay(r, frame);
+}
+
+// Calm, static backdrop: dark gradient and a faint fixed floor grid. Nothing animates here so the
+// bottom screen never pulls attention from the game.
+void Hud::drawBackground(gfx::Renderer& r, u32 frame) {
+    (void)frame;
+    const float sky[8] = {0, 0, 320, 0, 0, 240, 320, 240};
+    const u32 sc[4] = {rgba(0x0A, 0x02, 0x14), rgba(0x0A, 0x02, 0x14), rgba(0x1C, 0x04, 0x1E), rgba(0x1C, 0x04, 0x1E)};
+    r.quad4(sky, sc);
+    const float horizon = 176, vx = 160;
+    u32 line = alpha(kFuchsia, 0x22);
+    for (int k = -9; k <= 9; ++k) r.line(vx + k * 8.f, horizon, vx + k * 60.f, 240, 1.f, line);
+    for (int i = 1; i < 8; ++i) {
+        float t = i / 8.f;
+        float y = horizon + (240 - horizon) * t * t;
+        r.line(0, y, 320, y, 1.f, alpha(kFuchsia, (u8)(0x10 + 0x20 * t)));
+    }
+}
+
+void Hud::drawStrip(gfx::Renderer& r, u32 frame) {
+    (void)frame;
+    r.rect(0, 0, 320, kStripH, alpha(kBlack, 0x90));
+    r.rect(0, kStripH, 320, kStripH + 1, alpha(kAqua, 0x50));
+    char buf[48];
+    gm::Inst* pl = first(objPlayer_);
+    std::string wn = pl ? weaponName(*bank_, pl->sprite_index) : "";
+    // Attack animations that aren't weapons (face kick...) keep showing the weapon actually held.
+    if (wn == "FACEKICK" || wn.rfind("KICK", 0) == 0) wn = lastWeapon_;
+    else if (!wn.empty()) lastWeapon_ = wn;
+    const u32 quiet = rgba(0x9A, 0x8C, 0xB0);
+    if (pl && !wn.empty() && wn != "UNARMED") {
+        text(r, uiFont(), 8, 7, wn.c_str(), 0.7f, rgba(0xE0, 0xE0, 0xE8));
+        // Ammo only for the guns (the weapons the game's scrGetAmmo gives ammo to), not melee.
+        static const char* const kGuns[] = {"DOUBLEBARREL", "M16", "MP5", "SHOTGUN", "SILENCER"};
+        bool gun = false;
+        for (const char* g : kGuns) gun |= wn == g;
+        if (gun) {
+            int ammo = gm::getv(pl, V_ammo).inum();
+            float tw, th;
+            fonts_->measure(uiFont(), wn, tw, th);
+            snprintf(buf, sizeof buf, "%d", ammo);
+            text(r, uiFont(), 16 + tw * 0.7f, 7, buf, 0.7f, ammo > 0 ? alpha(kAqua, 0xE0) : rgba(0xC0, 0x40, 0x70));
+        }
+    } else {
+        (void)quiet;  // no weapon: the strip stays empty
+    }
+    int combo = gm::getv(gm::G, V_combo).inum();
+    if (combo > 1) {
+        snprintf(buf, sizeof buf, "%dX COMBO", combo);
+        text(r, uiFont(), 312, 7, buf, 0.7f, alpha(kFuchsia, 0xE0), 2);
+        float t = std::clamp((float)gm::getv(gm::G, V_combotime).num() / 300.f, 0.f, 1.f);
+        r.rect(312 - 80 * t, kStripH - 2, 312, kStripH, alpha(kFuchsia, 0x90));
+    }
+}
+
+void Hud::drawPad(gfx::Renderer& r, u32 frame, const input::Input& in, bool dim) {
+    u32 edge = dim ? rgba(0x3A, 0x26, 0x50) : alpha(kAqua, 0x90);
+    disc(r, kPadX, kPadY, kPadR, rgba(0x1A, 0x08, 0x2A, 0x60), rgba(0x08, 0x02, 0x12, 0xA0));
+    ring(r, kPadX, kPadY, kPadR - 1, kPadR + 1, edge, edge);
+    if (dim) return;
+    ring(r, kPadX, kPadY, kPadR * 0.45f - 0.5f, kPadR * 0.45f + 0.5f, alpha(edge, 0x40), alpha(edge, 0x40), 48);
+    for (int k = 0; k < 4; ++k) {
+        float a = k * (float)M_PI / 2;
+        r.line(kPadX + (kPadR - 12) * std::cos(a), kPadY + (kPadR - 12) * std::sin(a),
+               kPadX + (kPadR - 4) * std::cos(a), kPadY + (kPadR - 4) * std::sin(a), 1.5f, alpha(edge, 0x70));
+    }
+    // aim marker: the game's own cursor sprite
+    float k = kPadR / std::max(1.f, in.settings.distMax);
+    float cx = kPadX + std::clamp(in.cursorX * k, -kPadR, kPadR);
+    float cy = kPadY + std::clamp(in.cursorY * k, -kPadR, kPadR);
+    r.line(kPadX, kPadY, cx, cy, 1.5f, alpha(in.touchOnPad ? kFuchsia : kAqua, 0x50));
+    int aim = sprCursor_ >= 0 ? sprCursor_ : sprAim_;  // the game's mouse cursor
+    int cur = in.touchOnPad && sprCursorAction_ >= 0 ? sprCursorAction_ : aim;
+    if (cur >= 0) bank_->emit(r, cur, (int)(frame / 3), cx, cy, 2.f, 2.f, 0, 0xFFFFFFFF);
+}
+
+void Hud::drawMaskHint(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    (void)frame;
+    std::string wear = buttonName(in.bindings, input::Execute);
+    text(r, uiFont(), kPadX, kPadY - 18, "PICK A MASK", 0.85f, rgba(0xC8, 0xB8, 0xE0), 1);
+    std::string hint = "CIRCLE PAD  CHOOSE   " + wear + "  WEAR";
+    text(r, uiFont(), kPadX, kPadY + 8, hint.c_str(), 0.6f, rgba(0xA8, 0x9C, 0xC0), 1);
+}
+
+void Hud::drawRestart(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    (void)r; (void)frame; (void)in;  // no bottom-screen restart button (the top screen shows the prompt)
+}
+
+void Hud::drawFooter(gfx::Renderer& r, u32 frame) {
+    (void)frame;
+    if (!audio::musicPlaying() || audio::status().track.empty()) return;
+    r.rect(0, kFootY, 320, 240, alpha(kBlack, 0x90));
+    std::string line = upper(audio::status().track);
+    text(r, uiFont(), 160, kFootY + 3, line.c_str(), 0.6f, rgba(0x8A, 0x7C, 0xA0), 1);
+}
+
+void Hud::drawOverlay(gfx::Renderer& r, u32 frame) {
+    (void)frame;
+    if (sprScanlines_ >= 0) {  // the game's scanline tile, light
+        const assets::SpriteRec& sl = bank_->sprite(sprScanlines_);
+        for (int ty = 0; ty < 240; ty += sl.h)
+            for (int tx = 0; tx < 320; tx += sl.w)
+                bank_->emit(r, sprScanlines_, 0, tx + sl.xorig, ty + sl.yorig, 1, 1, 0, 0x30FFFFFF);
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Menus: the bottom screen is the top screen's reflection, as if the scene stood over water at the
+// hinge. The lower half of the finished top frame (copied by main) is mirrored, offset 40 px so it
+// lines up with the physical position of the bottom screen, stretched, rippled and faded to black.
+// Scanlines and, in menu rooms, a faint control hint.
+void Hud::drawMenu(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    r.rect(0, 0, 320, 240, kBlack);
+    if (reflect_) {
+        r.setTexture(reflect_);
+        const int strips = 48;
+        const float t = frame * 0.05f;
+        for (int k = 0; k < strips; ++k) {
+            float y0 = k * 240.f / strips, y1 = (k + 1) * 240.f / strips;
+            // screen row sy = 239 - by/2 -> framebuffer column fx = by/2 -> u = fx/128
+            // bottom-screen row by mirrors framebuffer column skip + by * (120 - skip) / 240
+            const float span = (120.f - reflectSkip_) / 240.f;
+            float u0 = (reflectSkip_ + y0 * span) / 128.f, u1 = (reflectSkip_ + y1 * span) / 128.f;
+            float dx = std::sin(y0 * 0.12f + t) * (0.6f + y0 * 0.015f);
+            // screen column sx = bx + 40 -> framebuffer row fy -> v = 1 - fy/512
+            float vl = 1.f - (40.f + dx) / 512.f, vr = 1.f - (360.f + dx) / 512.f;
+            const float p[8] = {0, y0, 320, y0, 0, y1, 320, y1};
+            const float uv[8] = {u0, vl, u0, vr, u1, vl, u1, vr};
+            auto shade = [](float by) {
+                float f = 1.f - by / 240.f, k = 0.05f + 0.72f * f * std::sqrt(f);
+                return rgba((u8)(230 * k), (u8)(238 * k), (u8)(255 * k));
+            };
+            const u32 c[4] = {shade(y0), shade(y0), shade(y1), shade(y1)};
+            r.quadUVC(p, uv, c);
+        }
+    }
+    drawOverlay(r, frame);
+    (void)in;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pause panel: SETTINGS / CONTROLS tabs, shown while the game's own pause menu is on the top screen.
+// Text is the game's Justice Solid face (fntPointShow) at about 12 px so it reads on the 3DS.
+namespace {
+
+constexpr float kTabH = 30, kRowY0 = 36, kSetRowH = 28, kCtlRowH = 40, kValX = 176, kValMid = 248;
+constexpr int kSetRows = 7;
+constexpr float kTabScale = 0.85f;              // fntMenu, the font of the top-screen pause items
+constexpr float kUiScale = 0.75f;               // fntPointShow rows and values
+constexpr float kExitX0 = 196, kExitY0 = 208, kExitX1 = 314, kExitY1 = 236;
+
+const input::Action kRemap[] = {input::Attack, input::PickUp,  input::Execute, input::LockOn,
+                                input::LookFar, input::Restart, input::Pause};
+constexpr int kRemapCount = sizeof kRemap / sizeof kRemap[0];
+const char* const kRemapLabel[] = {"ATTACK", "PICK UP", "EXECUTE", "LOCK ON", "LOOK FAR", "RESTART", "PAUSE"};
+
+struct KeyLabel { const char* name; u32 mask; };
+const KeyLabel kKeyLabels[] = {
+    {"A", KEY_A}, {"B", KEY_B}, {"X", KEY_X}, {"Y", KEY_Y}, {"L", KEY_L}, {"R", KEY_R},
+    {"ZL", KEY_ZL}, {"ZR", KEY_ZR}, {"START", KEY_START}, {"SELECT", KEY_SELECT},
+    {"D-UP", KEY_DUP}, {"D-DOWN", KEY_DDOWN}, {"D-LEFT", KEY_DLEFT}, {"D-RIGHT", KEY_DRIGHT},
+};
+constexpr u32 kRemapKeys = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START |
+                           KEY_SELECT | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
+
+std::string maskLabel(u32 m) {
+    std::string s;
+    for (const KeyLabel& k : kKeyLabels)
+        if (m & k.mask) s += (s.empty() ? "" : " / ") + std::string(k.name);
+    return s.empty() ? "-" : s;
+}
+
+} // namespace
+
+void Hud::attach(Settings* settings, gfx::Camera* cam, const char* settingsPath, const char* controlsPath) {
+    settings_ = settings;
+    cam_ = cam;
+    settingsPath_ = settingsPath;
+    controlsPath_ = controlsPath;
+}
+
+void Hud::commit(input::Input& in) {
+    if (!settings_) return;
+    if (cam_) settings_->apply(in, *cam_);
+    if (settingsPath_) settings_->save(settingsPath_);
+    if (controlsPath_) in.bindings.save(controlsPath_);
+}
+
+void Hud::changeSetting(int row, int dir, input::Input& in) {
+    Settings& s = *settings_;
+    switch (row) {
+        case 0: s.scale = (s.scale + dir + 3) % 3; break;
+        case 1: s.smoothing = (s.smoothing + dir + 3) % 3; break;
+        case 2: s.assist = 1 - s.assist; break;
+        case 3: s.followMove = !s.followMove; break;
+        case 4: s.deadzonePct = std::clamp(s.deadzonePct + dir * 5, 5, 45); break;
+        case 5: s.volumePct = std::clamp(s.volumePct + dir * 10, 0, 100); break;
+        case 6: s.perfInfo = !s.perfInfo; break;
+    }
+    commit(in);
+}
+
+void Hud::pauseTouch(int x, int y, input::Input& in) {
+    if (y < kTabH) {
+        tab_ = x < 160 ? 0 : 1;
+        listen_ = -1;
+        return;
+    }
+    if (tab_ == 0) {
+        int row = (int)((y - kRowY0) / kSetRowH);
+        if (y < kRowY0 || row >= kSetRows || !settings_) return;
+        changeSetting(row, x >= kValX && x < kValMid ? -1 : 1, in);
+        flashRow_ = row;
+    } else {
+        int row = (int)((y - kRowY0) / kCtlRowH), col = x < 160 ? 0 : 1;
+        if (y < kRowY0 || row >= 4) return;
+        int idx = row * 2 + col;
+        flashRow_ = idx;
+        if (idx < kRemapCount) {
+            listen_ = listen_ == idx ? -1 : idx;  // tap again to cancel
+        } else {                                   // last cell: reset defaults
+            listen_ = -1;
+            in.bindings.defaults();
+            commit(in);
+        }
+    }
+    flashUntil_ = frame_ + 8;
+}
+
+bool Hud::floorFocus(float& x, float& y) const {
+    Mode m = mode();
+    if (m != Play && m != MaskSelect && m != Dead) return false;
+    gm::Inst* p = first(objPlayer_);
+    if (!p && objPlayerDead_ >= 0) p = first(objPlayerDead_);
+    if (!p) return false;
+    x = (float)p->x;
+    y = (float)p->y;
+    return true;
+}
+
+bool Hud::isMenuRoom() const {
+    int room = gm::currentRoom();
+    if (room < 0 || room >= (int)names_->section("rooms").size()) return false;
+    const std::string& rn = names_->section("rooms")[room];
+    for (const char* k : {"Menu", "Select", "Controls", "Option", "Leader"})
+        if (rn.find(k) != std::string::npos) return true;
+    return false;
+}
+
+Hud::Mode Hud::mode() const {
+    if ((objPause_ >= 0 && first(objPause_)) || (objPauseUpd_ >= 0 && first(objPauseUpd_))) return Paused;
+    for (int o : cutsceneObjs_) if (first(o)) return Cutscene;
+    if (objMaskMenu_ >= 0 && first(objMaskMenu_)) return MaskSelect;
+    if (objPlayerDead_ >= 0 && first(objPlayerDead_) && !first(objPlayer_)) return Dead;
+    if (!first(objPlayer_)) return isMenuRoom() ? Menu : Cutscene;  // splash and story rooms: black
+    return Play;
+}
+
+TouchActions Hud::handleTouch(input::Raw& raw, input::Input& in) {
+    TouchActions out;
+    Mode m = mode();
+    in.settings.touchAim = (m == Play);  // the pad aims only during play
+    in.settings.padCx = kPadX;
+    in.settings.padCy = kPadY;
+    in.settings.padR = kPadR;
+    bool down = raw.touching && !touchHeld_;
+    touchHeld_ = raw.touching;
+    restartDown_ = false;
+
+    u32 keys = raw.keys, newKeys = keys & ~prevKeys_ & kRemapKeys;
+    prevKeys_ = keys;
+    if (m != Paused) listen_ = -1;
+    if (listen_ >= 0 && newKeys) {
+        u32 k = newKeys & (~newKeys + 1);  // lowest newly pressed button
+        input::Action a = kRemap[listen_];
+        u32 old = in.bindings.mask[a];
+        for (int i = 0; i < input::ActionCount; ++i) {
+            if (i == a || !(in.bindings.mask[i] & k)) continue;
+            in.bindings.mask[i] &= ~k;
+            if (!in.bindings.mask[i]) in.bindings.mask[i] = old & ~k;  // swap so nothing is left unbound
+        }
+        in.bindings.mask[a] = k;
+        listen_ = -1;
+        swallow_ = true;
+        commit(in);
+    }
+    if (swallow_ && !keys) swallow_ = false;
+    if (listen_ >= 0 || swallow_) raw.keys = 0;  // remap keys never reach the game
+
+    if (m == Paused && down) pauseTouch(raw.touchX, raw.touchY, in);
+    // Seamless resume: once the game's pause object switches to resuming (on = 0, not quitting),
+    // skip its ~20-frame fade-out of the tinted freeze-frame so play returns within two frames.
+    if (m == Paused) {
+        gm::Inst* p = first(objPause_);
+        if (!p && objPauseUpd_ >= 0) p = first(objPauseUpd_);
+        // Wait for the confirming button to be released, so the press that chose Resume doesn't
+        // also reach the restored level (A is execute there).
+        if (p && raw.keys == 0 && gm::getv(p, V_on).num() == 0 && gm::getv(p, V_fade).num() == 0) {
+            if (gm::getv(p, V_blacky).num() > 0.05) gm::setv(p, V_blacky, gm::Value(0.05));
+            gm::setv(p, V_blur, gm::Value(0.0));
+            gm::setv(p, V_factor, gm::Value(0.0));
+        }
+    }
+    if (m != Paused) { exitArmedUntil_ = 0; menuRequested_ = false; }
+    // MAIN MENU: run the game's own Quit (select Quit, fade = 1), as if chosen on the top-screen
+    // pause menu, once the pause has fully faded in (on = 1).
+    if (m == Paused && menuRequested_) {
+        gm::Inst* p = first(objPause_);
+        if (!p && objPauseUpd_ >= 0) p = first(objPauseUpd_);
+        if (p && gm::getv(p, V_on).num() == 1 && gm::getv(p, V_fade).num() == 0) {
+            gm::setv(p, V_select, gm::Value(2.0));
+            gm::setv(p, V_fade, gm::Value(1.0));
+            menuRequested_ = false;
+        }
+    }
+    // A also clicks while text is up and in the story scenes (apartment, hospital), where the
+    // original advances and interacts with the mouse button and there is nothing to attack.
+    bool story = false;
+    for (int o : storyPlayers_) story |= first(o) != nullptr;
+    out.cutscene = m == Cutscene || story;
+    // Mask select listens for W/S (the circle pad); let the D-pad choose masks too.
+    if (m == MaskSelect) {
+        out.maskPrev = (raw.keys & KEY_DUP) != 0;
+        out.maskNext = (raw.keys & KEY_DDOWN) != 0;
+    }
+    // B goes back in menus (the game's menus go back on Escape). On the title's top level Escape
+    // means "Exit Game", so B does nothing there.
+    if (m == Menu) {
+        bool titleRoot = false;
+        for (int o : titleObjs_)
+            if (gm::Inst* t = first(o)) titleRoot |= gm::getv(t, V_level).inum() == 0;
+        out.menuBack = !titleRoot;
+    }
+    return out;
+}
+
+// Calm options screen: plain text (no shadows), grey labels, white values, thin dividers, one teal
+// accent for the active tab, an outlined button.
+void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    const u32 label = rgba(0xB4, 0xB4, 0xBC), value = rgba(0xF2, 0xF2, 0xF2), faint = rgba(0x70, 0x70, 0x78);
+    const u32 rule = alpha(kWhite, 0x1C), accent = rgba(0x40, 0xC8, 0xC8);
+    const float ts = 0.62f, rs = 0.62f;
+    // tabs, left aligned; the active one in white with a thin underline
+    const char* tabs[2] = {"SETTINGS", "CONTROLS"};
+    const float tabX[2] = {14, 110};
+    for (int t = 0; t < 2; ++t) {
+        bool on = tab_ == t;
+        plain(r, tabs[t], tabX[t], 9, ts, on ? value : faint);
+        if (on) {
+            float tw, th;
+            fonts_->measure(uiFont(), tabs[t], tw, th);
+            r.rect(tabX[t], kTabH - 3, tabX[t] + tw * ts, kTabH - 2, accent);
+        }
+    }
+    r.rect(14, kTabH, 306, kTabH + 1, rule);
+    bool flash = frame < flashUntil_;
+
+    if (tab_ == 0 && settings_) {
+        const Settings& s = *settings_;
+        char dz[16], vol[16];
+        snprintf(dz, sizeof dz, "%d%%", s.deadzonePct);
+        snprintf(vol, sizeof vol, "%d%%", s.volumePct);
+        const char* names[kSetRows] = {"SCREEN", "AIM SMOOTHING", "AIM ASSIST", "AIM FOLLOWS", "DEADZONE", "VOLUME",
+                                       "PERF INFO"};
+        const char* vals[kSetRows] = {scaleLabel(s.scale), smoothingLabel(s.smoothing), assistLabel(s.assist),
+                                      s.followMove ? "ON" : "OFF", dz, vol, s.perfInfo ? "ON" : "OFF"};
+        for (int i = 0; i < kSetRows; ++i) {
+            float y0 = kRowY0 + i * kSetRowH;
+            bool hot = flash && flashRow_ == i;
+            if (hot) r.rect(14, y0, 306, y0 + kSetRowH - 1, alpha(kWhite, 0x14));
+            plain(r, names[i], 16, y0 + 8, rs, label);
+            plain(r, "<", kValX + 8, y0 + 8, rs, faint, 1);
+            plain(r, vals[i], kValMid, y0 + 8, rs, value, 1);
+            plain(r, ">", 300, y0 + 8, rs, faint, 1);
+            r.rect(14, y0 + kSetRowH - 1, 306, y0 + kSetRowH, rule);
+        }
+    } else if (tab_ == 1) {
+        for (int idx = 0; idx < 8; ++idx) {
+            int row = idx / 2, col = idx % 2;
+            float x0 = col * 160.f + 14, x1 = col * 160.f + 146, y0 = kRowY0 + row * kCtlRowH;
+            bool listening = listen_ == idx, hot = listening || (flash && flashRow_ == idx);
+            if (hot) r.rect(x0 - 2, y0, x1 + 2, y0 + kCtlRowH - 1, alpha(kWhite, listening ? 0x22 : 0x14));
+            if (idx < kRemapCount) {
+                plain(r, kRemapLabel[idx], x0, y0 + 6, 0.5f, label);
+                bool blink = listening && ((frame / 20) & 1);
+                std::string v = listening ? "PRESS A BUTTON" : maskLabel(in.bindings.mask[kRemap[idx]]);
+                plain(r, v.c_str(), x0, y0 + 20, rs, listening ? (blink ? accent : value) : value);
+            } else {
+                plain(r, "RESET TO DEFAULTS", x0, y0 + 14, 0.5f, label);
+            }
+            r.rect(x0, y0 + kCtlRowH - 1, x1, y0 + kCtlRowH, rule);
+        }
+        plain(r, "TAP AN ACTION, THEN PRESS ITS BUTTON", 160, kRowY0 + 4 * kCtlRowH + 3, 0.45f, faint, 1);
+    }
+}
+
+} // namespace ui

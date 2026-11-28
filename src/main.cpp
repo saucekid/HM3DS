@@ -1,0 +1,954 @@
+// HM3DS slice 5: the transpiled game logic runs. A dev boot creates the title object (so its
+// create event initialises globals and controls, exactly as the original does), then enters a
+// gameplay room. The game's own player, walls, doors and controller code run through the
+// GameMaker-compatibility runtime (src/gm); input reaches it as the keyboard/mouse state the
+// original reads (docs/controls.md).
+// dev.ini: room=, scale=, fake_* input, selftest=input (see platform/devconfig.h).
+// Quit: SELECT + START.
+#include <3ds.h>
+#include <citro2d.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "assets/fonts.h"
+#include "assets/sprites.h"
+#include "assets/tables.h"
+#include "diag/diag.h"
+#include "gfx/camera.h"
+#include "gfx/renderer.h"
+#include "gm/runtime.h"
+#include "gm_ids.h"
+#include "gen_builtins.h"
+namespace gm { Value f_instance_place(Inst* self, Inst* other, Args args); }  // defined in fn_world.cpp
+#include "input/input.h"
+#include "ui/hud.h"
+#include "ui/settings.h"
+#include "ui/prompts.h"
+#include "audio/audio.h"
+#include "platform/devconfig.h"
+#include "platform/n3ds.h"
+#include "world/room_view.h"
+
+extern "C" {
+// Textures, surfaces and audio live in linear memory (96 MiB linear).
+u32 __ctru_linear_heap_size = 96 * 1024 * 1024;
+}
+
+namespace {
+
+constexpr u32 kBg  = C2D_Color32(0x14, 0x06, 0x1E, 0xFF);
+constexpr u32 kDim = C2D_Color32(0xB0, 0xA0, 0xC0, 0xFF);
+constexpr u32 kAqua = C2D_Color32(0x00, 0xFF, 0xFF, 0xFF);
+
+void drawText(C2D_TextBuf buf, const char* s, float x, float y, float scale, u32 color) {
+    C2D_Text t;
+    C2D_TextParse(&t, buf, s);
+    C2D_TextOptimize(&t);
+    C2D_DrawText(&t, C2D_WithColor, x, y, 0.9f, scale, scale, color);
+}
+
+float ticksToMs(u64 t) { return t * 1000.f / SYSCLOCK_ARM11; }
+
+// ---- stereoscopic 3D ----
+// GM depth -> parallax (0 = screen plane, 1 = furthest back, negative = in front of the screen).
+// The game's layers: 9999999 outside gradient, 1000000 floor tiles, 0..3 furniture/doors,
+// -1..-3 characters, -10 walls, -99 overhead tiles, -10000 effects/HUD.
+constexpr float kStereoMaxShift = 5.f;  // px per eye for the furthest layer at full slider
+float parallaxForDepth(double d) {
+    if (d >= 9999999) return 1.0f;
+    if (d >= 100000) return 0.85f;
+    if (d >= 0) return 0.45f;
+    if (d >= -9) return 0.3f;
+    if (d >= -50) return 0.0f;
+    if (d >= -999) return -0.15f;
+    return 0.0f;
+}
+
+// Boot-stage log (sdmc:/3ds/hm3ds/boot.log): finds where startup stalls.
+void bootLog(const char* stage) {
+    static u64 t0 = svcGetSystemTick();
+    static bool fresh = true;
+    FILE* f = fopen("sdmc:/3ds/hm3ds/boot.log", fresh ? "w" : "a");
+    fresh = false;
+    if (!f) return;
+    fprintf(f, "%8.1f ms  %s\n", ticksToMs(svcGetSystemTick() - t0), stage);
+    fclose(f);
+}
+
+// Collision check for evidence: does the instance's bbox overlap any solid instance?
+int overlappingSolids(gm::Inst* p) {
+    if (!p) return -1;
+    double l, t, r, b;
+    gm::instanceBBox(p, p->x, p->y, l, t, r, b);
+    int n = 0;
+    for (gm::Inst* s : gm::allInstances()) {
+        if (s == p || !s->solid || !s->alive) continue;
+        double sl, st, sr, sb;
+        gm::instanceBBox(s, s->x, s->y, sl, st, sr, sb);
+        if (l < sr && sl < r && t < sb && st < b) ++n;
+    }
+    return n;
+}
+
+// ---- globals the bridge callbacks need ----
+assets::SpriteBank* gBank = nullptr;
+gfx::Renderer* gRenderer = nullptr;
+world::RoomView* gView = nullptr;
+// Pausing leaves the level (a persistent room) for rmPause. Its room view (tiles, atlas pages) is
+// parked instead of unloaded, so unpausing swaps it back instead of reloading it from the SD card.
+world::RoomView* gSpareView = nullptr;
+int gParkedRoom = -1;
+const assets::ObjectTable* gObjects = nullptr;
+const assets::Names* gNames = nullptr;
+assets::FontBank* gFonts = nullptr;
+gfx::Camera* gCam = nullptr;
+const input::Bindings* gBindings = nullptr;  // for translating the game's key prompts
+int gSpriteDrawFails = 0;
+
+bool bridgeSpriteInfo(int s, gm::SpriteInfo& o) {
+    if (s < 0 || s >= gBank->count()) return false;
+    const assets::SpriteRec& r = gBank->sprite(s);
+    o = {r.w, r.h, r.xorig, r.yorig, r.bboxL, r.bboxT, r.bboxR, r.bboxB, r.frameCount, r.colkind == 1};
+    return true;
+}
+
+// Pause backdrop: screen_save asks for the last top-screen frame; it is copied out of the render
+// target's colour buffer (240x400, tiled, rotated) into a 256x512 texture before the next clear,
+// and drawn as the 480x270 sprite the game loaded from pause.bmp.
+C3D_Tex gCapture;
+bool gCaptureReady = false, gCaptureWanted = false;
+void bridgeScreenSave() { gCaptureWanted = true; }
+// Menu reflection: copies the lower half of the finished top frame (screen rows 120-239 =
+// framebuffer columns 0-119 = the first 15 tiles of each 30-tile row) into a 128x512 texture,
+// alpha forced opaque. About 190 KB per frame, only while the HUD is in menu mode.
+C3D_Tex gReflect;
+bool gReflectReady = false;
+int gReflectSkip = 0;  // dark rows at the very bottom of the top screen, skipped by the reflection
+void captureReflection(C3D_RenderTarget* target, bool detectSkip) {
+    if (!gReflectReady) {
+        if (!C3D_TexInit(&gReflect, 128, 512, GPU_RGBA8)) return;
+        C3D_TexSetFilter(&gReflect, GPU_LINEAR, GPU_LINEAR);
+        memset(gReflect.data, 0, gReflect.size);
+        gReflectReady = true;
+    }
+    const u8* src = (const u8*)target->frameBuf.colorBuf;
+    u8* dst = (u8*)gReflect.data;
+    for (int ty = 0; ty < 50; ++ty) {
+        u8* d = dst + ty * 16 * 256;
+        memcpy(d, src + ty * 30 * 256, 15 * 256);
+        for (int i = 0; i < 15 * 64; ++i) d[i * 4] = 0xFF;
+    }
+    GSPGPU_FlushDataCache(dst, gReflect.size);
+    // Menus often fade to black at the bottom edge; mirror from where the picture starts instead, so
+    // the reflection doesn't open with a dark band. Screen row 239 - fx is framebuffer column fx.
+    auto morton = [](int x, int y) {
+        int m = 0;
+        for (int i = 0; i < 3; ++i) m |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1);
+        return m;
+    };
+    if (!detectSkip) return;  // the cut point is held per room; only scan while it settles
+    gReflectSkip = 0;
+    for (int fx = 0; fx < 60; ++fx) {
+        int sum = 0;
+        for (int fy = 4; fy < 400; fy += 16) {
+            const u8* p = src + (((fy >> 3) * 30 + (fx >> 3)) * 64 + morton(fx & 7, fy & 7)) * 4;
+            sum += p[3] + p[2] + p[1];
+        }
+        if (sum / (25 * 3) > 14) break;
+        gReflectSkip = fx + 1;
+    }
+}
+
+void captureTopScreen(C3D_RenderTarget* target) {
+    if (!gCaptureReady) {
+        if (!C3D_TexInit(&gCapture, 256, 512, GPU_RGBA8)) return;
+        C3D_TexSetFilter(&gCapture, GPU_LINEAR, GPU_LINEAR);
+    }
+    // The GPU finished the previous frame (C3D_FrameBegin synced), so VRAM can be read directly.
+    // Both buffers are 8x8-tiled RGBA8: a tile row is 30 tiles in the target, 32 in the texture.
+    const u8* src = (const u8*)target->frameBuf.colorBuf;
+    u8* dst = (u8*)gCapture.data;
+    const u32 srcRow = 240 * 8 * 4, dstRow = 256 * 8 * 4;
+    memset(dst, 0, gCapture.size);
+    for (int ty = 0; ty < 400 / 8; ++ty) memcpy(dst + ty * dstRow, src + ty * srcRow, srcRow);
+    for (u32 i = 0; i < gCapture.size; i += 4) dst[i] = 0xFF;  // opaque: blending leaves target alpha low
+    GSPGPU_FlushDataCache(dst, gCapture.size);
+    gCaptureReady = true;
+    bootLog("pause backdrop captured");
+}
+void drawScreenCapture(double x, double y, double xs, double ys, u32 color) {
+    (void)xs; (void)ys;
+    if (!gCaptureReady || !gCam) return;
+    // The capture is exactly what the top screen showed, so it is drawn in screen space over the
+    // whole 400x240 screen; (x, y) is the original's small jitter offset (in its view pixels).
+    C3D_Mtx saved = gRenderer->matrix(), screen;
+    Mtx_OrthoTilt(&screen, 0.f, 400.f, 240.f, 0.f, 0.f, 1.f, true);
+    gRenderer->setMatrix(screen, false);  // the frozen frame sits on the screen plane in 3D
+    float sc = gCam->scale(), x0 = (float)x * sc, y0 = (float)y * sc;
+    const float p[8] = {x0, y0, x0 + 400, y0, x0, y0 + 240, x0 + 400, y0 + 240};
+    // screen (sx,sy) -> framebuffer column fx = 239 - sy, row fy = sx; texture u = fx/256 and
+    // v = 1 - fy/512 (citro3d textures are bottom-up: v = 1 is the first row in memory)
+    const float u0 = 240.f / 256.f, u1 = 0.f, v0 = 1.f, v1 = 1.f - 400.f / 512.f;
+    const float uv[8] = {u0, v0, u0, v1, u1, v0, u1, v1};  // tl, tr, bl, br
+    gRenderer->setTexture(&gCapture);
+    gRenderer->quadUV(p, uv, color);
+    gRenderer->setMatrix(saved);
+}
+
+void bridgeDrawSprite(int s, double f, double x, double y, double xs, double ys, double ang, uint32_t bgr, double a) {
+    if (s == gm::kScreenSprite) { drawScreenCapture(x, y, xs, ys, gfx::gmColor(bgr, (float)a)); return; }
+    if (!gBank->emit(*gRenderer, s, (int)std::floor(f), (float)x, (float)y, (float)xs, (float)ys, (float)ang,
+                     gfx::gmColor(bgr, (float)a)))
+        ++gSpriteDrawFails;
+}
+
+// Surfaces as recorded draw lists, only for menu objects.
+std::vector<gfx::Recording> gSurfaces;
+std::vector<bool> gRecordableObj;
+std::vector<bool> gLightObj;  // objects whose surfaces are real render targets (lighting)
+// Render-to-texture state per surface (lighting): VRAM texture + render target, sized to a power of two.
+struct SurfaceGpu {
+    bool rtt = false;
+    int w = 0, h = 0, texW = 0, texH = 0;
+    C3D_Tex tex{};
+    C3D_RenderTarget* target = nullptr;
+};
+std::vector<SurfaceGpu> gSurfGpu;
+bool bridgeSurfaceRecordable(int object) { return object >= 0 && object < (int)gRecordableObj.size() && gRecordableObj[object]; }
+gfx::Recording& surfaceRec(int i) {
+    if (i >= (int)gSurfaces.size()) { gSurfaces.resize(i + 1); gSurfGpu.resize(i + 1); }
+    return gSurfaces[i];
+}
+void bridgeSurfaceRecord(int i, int w, int h, int object) {
+    if (i < 0) { gRenderer->stopRecord(); return; }
+    gRenderer->startRecord(&surfaceRec(i));
+    if (object >= 0 && object < (int)gLightObj.size() && gLightObj[object]) {
+        SurfaceGpu& g = gSurfGpu[i];
+        g.rtt = true;
+        g.w = std::max(1, w);
+        g.h = std::max(1, h);
+    }
+}
+void bridgeSurfaceClear(int i, uint32_t bgr, double a) {
+    if (i < 0) return;
+    gfx::Recording& r = surfaceRec(i);
+    r.clear();
+    u32 al = a <= 0 ? 0 : a >= 1 ? 255 : (u32)(a * 255 + 0.5);
+    r.clearColor = ((bgr & 0xFF) << 24) | (((bgr >> 8) & 0xFF) << 16) | (((bgr >> 16) & 0xFF) << 8) | al;
+}
+// Renders each lighting surface's recorded drawing into its texture (once per frame, before the
+// top screen). GM draws these surfaces in step events; the texture is what draw_surface shows.
+void renderSurfaceTargets() {
+    for (size_t i = 0; i < gSurfGpu.size(); ++i) {
+        SurfaceGpu& g = gSurfGpu[i];
+        if (!g.rtt) continue;
+        if (!g.target) {
+            // Half resolution: light maps are soft gradients, filtered back up when drawn; 4x fewer
+            // pixels to clear and fill each frame (500x288 -> 256x256 instead of 512x512).
+            auto pot = [](int v) { int p = 8; while (p < v && p < 1024) p <<= 1; return p; };
+            g.texW = pot((g.w + 1) / 2);
+            g.texH = pot((g.h + 1) / 2);
+            if (!C3D_TexInitVRAM(&g.tex, g.texW, g.texH, GPU_RGBA8)) { g.rtt = false; continue; }
+            C3D_TexSetFilter(&g.tex, GPU_LINEAR, GPU_LINEAR);
+            g.target = C3D_RenderTargetCreateFromTex(&g.tex, GPU_TEXFACE_2D, 0, -1);
+            if (!g.target) { C3D_TexDelete(&g.tex); g.rtt = false; continue; }
+        }
+        C3D_RenderTargetClear(g.target, C3D_CLEAR_ALL, gSurfaces[i].clearColor, 0);
+        C3D_FrameDrawOn(g.target);
+        C3D_Mtx m;
+        Mtx_Ortho(&m, 0.f, g.texW * 2.f, g.texH * 2.f, 0.f, 0.f, 1.f, true);  // surface coords at half res, y down
+        gRenderer->begin(m);
+        // Colour only: the subtract blend would also zero the map's alpha wherever a light is drawn,
+        // and the renderer's alpha test would then discard those pixels when the map is laid over
+        // the scene, turning soft light falloff into hard-edged holes. Alpha stays at the clear value.
+        C3D_DepthTest(false, GPU_ALWAYS, (GPU_WRITEMASK)(GPU_WRITE_RED | GPU_WRITE_GREEN | GPU_WRITE_BLUE));
+        gRenderer->renderBlended(gSurfaces[i]);
+        gRenderer->end();
+    }
+}
+void bridgeSurfaceDraw(int i, double x, double y, double xs, double ys, uint32_t bgr, double a) {
+    if (i < 0 || i >= (int)gSurfaces.size()) return;
+    const SurfaceGpu& g = gSurfGpu[i];
+    if (g.rtt && g.target) {  // a rendered texture, drawn with the game's current blend mode
+        float w = (float)(g.w * xs), h = (float)(g.h * ys), x0 = (float)x, y0 = (float)y;
+        const float p[8] = {x0, y0, x0 + w, y0, x0, y0 + h, x0 + w, y0 + h};
+        float u1 = g.w * 0.5f / g.texW, v1 = g.h * 0.5f / g.texH;  // the map is stored at half resolution
+        const float uv[8] = {0, 1.f, u1, 1.f, 0, 1.f - v1, u1, 1.f - v1};  // tl, tr, bl, br
+        gRenderer->setTexture(&const_cast<SurfaceGpu&>(g).tex);
+        gRenderer->quadUV(p, uv, gfx::gmColor(bgr, (float)a));
+        return;
+    }
+    gRenderer->replay(gSurfaces[i], (float)x, (float)y, (float)xs, (float)ys, gfx::gmColor(bgr, (float)a));
+}
+
+void bridgeDrawSpritePart(int s, double f, double l, double t, double w, double h, double x, double y, double xs,
+                          double ys, double ang, const uint32_t* bgr4, double a) {
+    u32 c[4];
+    for (int k = 0; k < 4; ++k) c[k] = gfx::gmColor(bgr4[k], (float)a);
+    if (!gBank->emitPart(*gRenderer, s, (int)std::floor(f), (float)l, (float)t, (float)w, (float)h, (float)x,
+                         (float)y, (float)xs, (float)ys, (float)ang, c))
+        ++gSpriteDrawFails;
+}
+
+void bridgeDrawRect(double x1, double y1, double x2, double y2, uint32_t bgr, double a, bool outline) {
+    u32 c = gfx::gmColor(bgr, (float)a);
+    if (!outline) { gRenderer->rect((float)x1, (float)y1, (float)x2 + 1, (float)y2 + 1, c); return; }
+    gRenderer->line((float)x1, (float)y1, (float)x2, (float)y1, 1, c);
+    gRenderer->line((float)x2, (float)y1, (float)x2, (float)y2, 1, c);
+    gRenderer->line((float)x2, (float)y2, (float)x1, (float)y2, 1, c);
+    gRenderer->line((float)x1, (float)y2, (float)x1, (float)y1, 1, c);
+}
+
+void bridgeDrawLine(double x1, double y1, double x2, double y2, double w, uint32_t bgr, double a) {
+    gRenderer->line((float)x1, (float)y1, (float)x2, (float)y2, (float)w, gfx::gmColor(bgr, (float)a));
+}
+
+void bridgeDrawTri(const double* xy, const uint32_t* bgr, double a) {
+    const float p[6] = {(float)xy[0], (float)xy[1], (float)xy[2], (float)xy[3], (float)xy[4], (float)xy[5]};
+    const u32 c[3] = {gfx::gmColor(bgr[0], (float)a), gfx::gmColor(bgr[1], (float)a), gfx::gmColor(bgr[2], (float)a)};
+    gRenderer->tri(p, c);
+}
+
+void bridgeDrawQuad(const double* xy, const uint32_t* bgr, double a) {
+    float p[8];
+    for (int i = 0; i < 8; ++i) p[i] = (float)xy[i];
+    u32 c[4];
+    for (int i = 0; i < 4; ++i) c[i] = gfx::gmColor(bgr[i], (float)a);
+    gRenderer->quad4(p, c);
+}
+
+void bridgeDrawText(int font, double x, double y, const std::string& text, double xs, double ys, double ang,
+                    uint32_t bgr, double a, int halign, int valign) {
+    const std::string shown = gBindings ? ui::translatePrompt(text, *gBindings) : text;
+    gFonts->draw(*gRenderer, *gBank, font, (float)x, (float)y, shown, (float)xs, (float)ys, (float)ang,
+                 gfx::gmColor(bgr, (float)a), halign, valign);
+}
+
+void bridgeTextSize(int font, const std::string& text, double& w, double& h) {
+    float fw, fh;
+    gFonts->measure(font, gBindings ? ui::translatePrompt(text, *gBindings) : text, fw, fh);
+    w = fw;
+    h = fh;
+}
+
+void bridgeSetFog(bool on, uint32_t bgr) { gRenderer->setFlat(on, gfx::gmColor(bgr, 1.f)); }
+
+void bridgeSetProjection(double x, double y, double w, double h, double angle) {
+    if (!gCam || w <= 0 || h <= 0) return;
+    gfx::Camera c = *gCam;
+    c.cx = (float)(x + w / 2);
+    c.cy = (float)(y + h / 2);
+    c.viewW = (float)w;
+    c.viewH = (float)h;
+    c.angleDeg = (float)angle;
+    c.zoom = 1.f;
+    // Screen-space projections (the game's HUD, title cards). Shapes close to the screen's 5:3 (the
+    // 480x270 HUD) are fitted exactly so nothing at the edges is clipped (ammo counter); other
+    // shapes cover the screen like the room views.
+    float aspect = (float)(w / h), sx, sy;
+    if (std::fabs(aspect / (400.f / 240.f) - 1.f) < 0.1f) {
+        sx = 400.f / (float)w;
+        sy = 240.f / (float)h;
+    } else {
+        sx = sy = std::max(400.f / (float)w, 240.f / (float)h);
+    }
+    C3D_Mtx m;
+    c.matrixScaled(m, sx, sy);
+    gRenderer->setMatrixHud(m);  // game HUD projection: floats in front of the screen in 3D
+}
+
+void bridgeSetBlend(int mode, int src, int dst) {
+    if (mode < 0) gRenderer->setBlendExt(src, dst);
+    else gRenderer->setBlend(mode);
+}
+
+float gLastRoomLoadMs = 0.f;  // time of the last room switch's loading (run logs)
+
+bool roomLoader(int room, gm::RoomSetup& rs) {
+    struct Timer { u64 t0; ~Timer() { gLastRoomLoadMs = ticksToMs(svcGetSystemTick() - t0); } } loadTimer{svcGetSystemTick()};
+    const auto& rooms = gNames->section("rooms");
+    if (room < 0 || room >= (int)rooms.size()) return false;
+    const int leaving = gm::currentRoom();
+    if (room == gParkedRoom) {               // back to the paused level: swap its view back in
+        gView->unload(*gBank);
+        std::swap(gView, gSpareView);
+        gParkedRoom = -1;
+    } else {
+        bool park = leaving >= 0 && leaving != room && gm::roomIsPersistent(leaving);
+        if (park) {                          // keep the level resident while the next room runs
+            if (gParkedRoom >= 0) gSpareView->unload(*gBank);
+            std::swap(gView, gSpareView);
+            gParkedRoom = leaving;
+        } else if (gParkedRoom >= 0) {       // not coming back (e.g. Quit): free the parked level
+            gSpareView->unload(*gBank);
+            gParkedRoom = -1;
+        }
+        if (!gView->load(rooms[room].c_str(), *gBank, *gObjects, *gNames)) return false;
+    }
+    const assets::Room& r = gView->room();
+    rs.index = room;
+    rs.width = r.header.width;
+    rs.height = r.header.height;
+    rs.speed = r.header.speed;
+    rs.colour = r.header.colour;
+    rs.persistent = r.header.persistent;
+    rs.viewsEnabled = r.header.viewsEnabled;
+    for (const auto& v : r.views)
+        rs.views.push_back({v.visible != 0, v.followObject == 0xFFFF ? -1 : v.followObject, v.xview, v.yview, v.wview,
+                            v.hview, v.xport, v.yport, v.wport, v.hport, v.hborder, v.vborder, v.hspeed, v.vspeed});
+    for (const auto& in : r.instances)
+        rs.instances.push_back({in.object, in.x, in.y, in.xscale, in.yscale, in.rotation, in.colour, in.codeId});
+    return true;
+}
+
+// 3DS actions -> the keyboard/mouse state the original game reads (docs/controls.md).
+void bridgeInput(const input::Input& in, const input::Raw& raw, const gfx::Camera& cam, const ui::TouchActions& ta) {
+    gm::InputState& s = gm::input;
+    std::memcpy(s.keyPrev, s.key, sizeof s.key);
+    std::memcpy(s.mousePrev, s.mouse, sizeof s.mouse);
+    std::memset(s.key, 0, sizeof s.key);
+    std::memset(s.mouse, 0, sizeof s.mouse);
+    constexpr float kDigital = 0.38f;  // 8-way: matches the original's WASD movement
+    s.key['W'] = in.moveY < -kDigital || ta.maskPrev;   // touch < in the mask menu = W (previous mask)
+    s.key['S'] = in.moveY > kDigital || ta.maskNext;    // touch > = S (next mask)
+    s.key['A'] = in.moveX < -kDigital;
+    s.key['D'] = in.moveX > kDigital;
+    s.key[38] = raw.keys & KEY_DUP;     // arrows for menus
+    s.key[40] = raw.keys & KEY_DDOWN;
+    s.key[37] = raw.keys & KEY_DLEFT;
+    s.key[39] = raw.keys & KEY_DRIGHT;
+    s.key[16] = in.held(input::LookFar);   // vk_shift
+    s.key[32] = in.held(input::Execute);   // vk_space
+    s.key[13] = in.held(input::Execute) || ta.wearPressed;   // vk_enter (menus; touch WEAR)
+    s.key['R'] = in.held(input::Restart) || ta.restartPressed;  // touch R TO RESTART
+    s.key[27] = in.held(input::Pause) || (ta.menuBack && in.held(input::PickUp));  // vk_escape; B = back in menus
+    s.mouse[1] = in.held(input::Attack) || (ta.cutscene && in.held(input::Execute));  // A advances dialogue
+    s.mouse[2] = in.held(input::PickUp) && !ta.menuBack;  // in menus B is back, not a right click
+    s.mouse[3] = in.held(input::LockOn);
+    // Cursor offset (view pixels, screen axes) -> virtual display coordinates around the centre.
+    s.displayMouseX = s.displayW * 0.5 + in.cursorX * s.displayW / cam.viewW;
+    s.displayMouseY = s.displayH * 0.5 + in.cursorY * s.displayH / cam.viewH;
+}
+
+} // namespace
+
+int main() {
+    gfxInitDefault();
+    if (!platform::isNew3DS()) {
+        platform::showOld3DSMessageAndWait();
+        gfxExit();
+        return 0;
+    }
+    platform::enableSpeedup();
+
+    diag::Results diagResults;
+    diag::run(diagResults);
+
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8);  // stereo replays every draw twice (3D slider)
+    C2D_Init(4096);
+    C2D_Prepare();
+    C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    C3D_RenderTarget* topRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);  // right eye (3D slider)
+    bool stereoOn = false;
+    C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    C2D_TextBuf textBuf = C2D_TextBufNew(4096);
+    diagResults.vramFree = vramSpaceFree();
+    diag::writeLog(diagResults, "sdmc:/3ds/hm3ds/slice1.log");
+
+    platform::DevConfig dev;
+    dev.load("sdmc:/3ds/hm3ds/dev.ini");
+    input::Input in;
+    gBindings = &in.bindings;
+    if (!in.bindings.load("sdmc:/3ds/hm3ds/controls.ini")) in.bindings.save("sdmc:/3ds/hm3ds/controls.ini");
+    if (dev.touchAim >= 0) in.settings.touchAim = dev.touchAim != 0;
+
+    // ---- assets ----
+    gfx::Renderer renderer;
+    Result rfs = romfsInit();
+    assets::SpriteBank bank;
+    assets::Names names;
+    assets::ObjectTable objects;
+    world::RoomView viewA, viewB;
+    assets::FontBank fonts;
+    bool ok = renderer.init(12 * 8192) && R_SUCCEEDED(rfs) && bank.load("romfs:/data/sprites.bin") &&
+              names.load("romfs:/data/names.txt") && objects.load("romfs:/data/objects.bin") &&
+              fonts.load("romfs:/data/fonts.bin");
+    for (int p = 0; ok && p < bank.pageCount(); ++p)
+        if (bank.pageInfo(p).group == 0) bank.loadPage(p);
+    bootLog("core pages loaded");
+    gFonts = &fonts;
+    gBank = &bank; gRenderer = &renderer; gView = &viewA; gSpareView = &viewB; gObjects = &objects; gNames = &names;
+
+    // ---- runtime ----
+    gm::bridge::spriteInfo = bridgeSpriteInfo;
+    gm::bridge::drawSprite = bridgeDrawSprite;
+    gm::bridge::drawRect = bridgeDrawRect;
+    gm::bridge::drawLine = bridgeDrawLine;
+    gm::bridge::drawTri = bridgeDrawTri;
+    gm::bridge::drawQuad = bridgeDrawQuad;
+    gm::bridge::drawText = bridgeDrawText;
+    gm::bridge::textSize = bridgeTextSize;
+    gm::bridge::setFog = bridgeSetFog;
+    gm::bridge::setBlend = bridgeSetBlend;
+    gm::bridge::setProjection = bridgeSetProjection;
+    gm::bridge::screenSave = bridgeScreenSave;
+    gm::bridge::translatePrompt = [](const std::string& t) {
+        return gBindings ? ui::translatePrompt(t, *gBindings) : t;
+    };
+    gm::bridge::drawSpritePart = bridgeDrawSpritePart;
+    gm::bridge::surfaceRecordable = bridgeSurfaceRecordable;
+    gm::bridge::surfaceRecord = bridgeSurfaceRecord;
+    gm::bridge::surfaceClear = bridgeSurfaceClear;
+    gm::bridge::surfaceDraw = bridgeSurfaceDraw;
+    gRecordableObj.assign(objects.count(), false);
+    gLightObj.assign(objects.count(), false);
+    for (const char* n : {"objLightingEngine", "objLightingNormal", "objTutorialLight", "objSequence12Light",
+                          "objDiscoLights"}) {
+        int o = names.find("objects", n);
+        if (o >= 0 && o < (int)gRecordableObj.size()) gRecordableObj[o] = gLightObj[o] = true;
+    }
+    // Menu/overlay objects that draw text into surfaces, plus the gore system. Lighting (subtract-
+    // blended, cleared every frame) is left out: it needs real render-to-texture.
+    for (const char* n : {"objPause", "objPauseUpdated", "objPuzzle", "objGoreSurface", "objTitle", "objTitleUpdated",
+                          "objLevelSelect", "objLevelTitle", "objMCLevelTitle", "objHospitalTitle", "objMaskUnlock",
+                          "objWeaponUnlock", "objScoreDetails", "objScoreStats", "objShowControls", "objCredits",
+                          "objBandCredits", "objLeaderboards", "objDateRewind"}) {
+        int o = names.find("objects", n);
+        if (o >= 0 && o < (int)gRecordableObj.size()) gRecordableObj[o] = true;
+    }
+    bootLog("assets ok");
+    audio::init("romfs:/data/sfx.bin");
+    {
+        char b[96];
+        snprintf(b, sizeof b, "audio: ndsp 0x%08lX, %d sfx, music thread on core %d", (unsigned long)audio::status().ndsp,
+                 audio::status().sounds, audio::status().musicCore);
+        bootLog(b);
+    }
+    gm::init(roomLoader, objects.count());
+    for (int o = 0; o < objects.count(); ++o) {
+        const assets::ObjectRec& r = objects[o];
+        gm::setObjectDefaults(o, r.sprite == 0xFFFF ? -1 : r.sprite, r.mask == 0xFFFF ? -1 : r.mask, r.depth,
+                              r.visible, r.solid, r.persistent);
+    }
+    // Normal boot: the game's first room (room order index 0), exactly like the original start-up.
+    // dev.ini room=<name> jumps straight to a room after running the title's global initialisation.
+    const bool devJump = !dev.room.empty() && dev.room != "boot";
+    int room = devJump ? std::max(0, names.find("rooms", dev.room.c_str())) : 0;
+    u64 bootT0 = svcGetSystemTick();
+    if (ok) {
+        bootLog("runtime init");
+        if (devJump) {
+            int title = names.find("objects", "objTitleUpdated");
+            if (title >= 0) gm::bootCreate(title);   // original global/control initialisation
+            bootLog("title create done");
+        }
+        if (dev.tracing(0)) gm::traceHook = bootLog;  // dev: trace the boot room entry too
+        gm::enterRoom(room);
+        gm::traceHook = nullptr;
+        bootLog("room entered");
+    }
+    float bootMs = ticksToMs(svcGetSystemTick() - bootT0);
+    int playerObj = names.find("objects", "objPlayer");
+    int bgColorObj = names.find("objects", "objBackgroundColor");  // paints the "outside" gradient
+    int pauseRoom = names.find("rooms", "rmPause");
+    int partTitleObj = names.find("objects", "objPartTitle");  // chapter cards ("PART ONE: ...")
+    ui::Hud hud;
+    bool hudOk = ok && hud.init(names, bank, fonts);
+    C3D_Mtx bottomMvp;  // 320x240 bottom screen, pixel coordinates
+    Mtx_OrthoTilt(&bottomMvp, 0.f, 320.f, 240.f, 0.f, 0.f, 1.f, true);
+
+    gfx::Camera cam;
+    ui::Settings userSettings;
+    if (!userSettings.load("sdmc:/3ds/hm3ds/settings.ini")) userSettings.save("sdmc:/3ds/hm3ds/settings.ini");
+    userSettings.apply(in, cam);
+    if (dev.scaleMode >= 0) cam.mode = (gfx::ScaleMode)dev.scaleMode;  // dev override
+    hud.attach(&userSettings, &cam, "sdmc:/3ds/hm3ds/settings.ini", "sdmc:/3ds/hm3ds/controls.ini");
+    gCam = &cam;
+
+    u32 frame = 0;
+    float logicAvg = 0.f, drawAvg = 0.f;
+    u64 lastTick = svcGetSystemTick();
+
+    while (aptMainLoop()) {
+        hidScanInput();
+        if ((hidKeysDown() & KEY_START) && (hidKeysHeld() & KEY_SELECT)) break;
+        u64 nowTick = svcGetSystemTick();
+        float dt = std::min(0.05f, (nowTick - lastTick) / (float)SYSCLOCK_ARM11);
+        lastTick = nowTick;
+
+        input::Raw raw;
+        if (dev.fakeInput) {
+            raw.keys = dev.fakeKeys | dev.pressedKeys(frame);
+            bool walking = frame >= dev.walkFrom;
+            raw.padX = walking ? dev.fakePadX : 0; raw.padY = walking ? dev.fakePadY : 0;
+            raw.stickX = dev.fakeStickX; raw.stickY = dev.fakeStickY;
+            raw.touching = dev.fakeTouch; raw.touchX = dev.fakeTouchX; raw.touchY = dev.fakeTouchY;
+            if (const platform::DevConfig::Tap* t = dev.tapAt(frame)) {
+                raw.touching = true; raw.touchX = t->x; raw.touchY = t->y;
+            }
+        } else {
+            raw = input::readHid();
+        }
+        gm::traceHook = dev.tracing(frame) ? bootLog : nullptr;
+        if (dev.tracing(frame)) bootLog("  input read");
+        ui::TouchActions touch = hud.handleTouch(raw, in);  // may consume keys during a remap
+        if (dev.tracing(frame)) bootLog("  hud input done");
+        if (touch.exitGame) break;                          // EXIT GAME on the pause panel
+        in.update(raw, dt);
+
+        // ---- logic ----
+        const gm::View& v0 = gm::views[0];
+        cam.viewW = (float)v0.w;
+        cam.viewH = (float)v0.h;
+        bridgeInput(in, raw, cam, touch);
+        if (dev.hasPlayerAt && frame == dev.playerAtFrame) {
+            for (gm::Inst* p : gm::instancesOf(playerObj)) { p->x = p->xprevious = dev.playerAtX; p->y = p->yprevious = dev.playerAtY; }
+        }
+        if (dev.recreatePlayer && frame == dev.recreatePlayer) {  // dev: what a ground kill does to the player
+            int pm = names.find("objects", "objPlayerMouse");
+            const auto& ps = gm::instancesOf(pm);
+            if (!ps.empty()) {
+                gm::Inst* old = ps.front();
+                double x = old->x, y = old->y;
+                gm::instanceDestroy(old, false);
+                gm::instanceCreate(x, y, pm);
+            }
+        }
+        u64 tl = svcGetSystemTick();
+        if (frame < 5 || frame % 30 == 0 || dev.tracing(frame)) { char b[32]; snprintf(b, sizeof b, "frame %lu step", (unsigned long)frame); bootLog(b); }
+        if (ok) gm::step();
+        float logicMs = ticksToMs(svcGetSystemTick() - tl);
+        if (frame < 4 || dev.tracing(frame)) bootLog("  logic done");
+        ++frame;
+
+        // Camera follows GM view 0 (position, size, angle) as the game's own code sets it.
+        cam.cx = (float)(v0.x + v0.w / 2);
+        cam.cy = (float)(v0.y + v0.h / 2);
+        cam.angleDeg = (float)v0.angle;
+
+        C2D_TextBufClear(textBuf);
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        if (gCaptureWanted) { captureTopScreen(top); gCaptureWanted = false; }  // before the clear
+        renderer.frameStart();
+        if (ok) renderSurfaceTargets();  // lighting surfaces (render-to-texture) before the top screen
+        for (unsigned sf : dev.shots)  // dev: dump the previous frame's top screen (tiled RGBA8)
+            if (frame == sf + 1) {
+                char path[64];
+                snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u.raw", sf);
+                if (FILE* f = fopen(path, "wb")) { fwrite(top->frameBuf.colorBuf, 1, 240 * 400 * 4, f); fclose(f); }
+                if (stereoOn) {  // right eye too
+                    snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u-R.raw", sf);
+                    if (FILE* f = fopen(path, "wb")) { fwrite(topRight->frameBuf.colorBuf, 1, 240 * 400 * 4, f); fclose(f); }
+                }
+            }
+        if (hudOk && frame > 1 && hud.inMenu()) {  // previous frame is finished (SYNCDRAW)
+            // Hold the cut point per room (smallest seen): the bottom edge animates, and following it
+            // frame by frame made the reflection jitter.
+            static int heldSkip = 60, heldRoom = -2;
+            static u32 roomFrames = 0;
+            if (gm::currentRoom() != heldRoom) { heldRoom = gm::currentRoom(); heldSkip = 60; roomFrames = 0; }
+            // CPU reads of VRAM are slow on hardware: refresh the (soft, rippling) reflection every third
+            // frame, and scan for the dark band only while the cut point settles (first 30 frames).
+            const bool detect = roomFrames < 30;
+            if (roomFrames % 3 == 0 || !gReflectReady) captureReflection(top, detect);
+            ++roomFrames;
+            if (detect) heldSkip = std::min(heldSkip, gReflectSkip);
+            hud.setReflection(gReflectReady ? &gReflect : nullptr, heldSkip);
+        } else if (hudOk) {
+            hud.setReflection(nullptr);
+        }
+        u64 td = svcGetSystemTick();
+        u32 bg = gView->backgroundColor();
+        C2D_TargetClear(top, C2D_Color32(bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF, 0xFF));
+        C3D_FrameDrawOn(top);
+        C3D_Mtx mvp;
+        cam.matrix(mvp);
+        gSpriteDrawFails = 0;
+        std::vector<gm::Inst*> order = gm::drawOrder();
+        // 3D slider: stereo when it's up. The frame's draw events run once into a deferred command list,
+        // replayed for each eye with a per-depth horizontal shift.
+        float slider = dev.stereo >= 0.f ? dev.stereo : osGet3DSliderState();  // dev.ini stereo= overrides
+        bool stereo = ok && slider > 0.02f;
+        if (stereo != stereoOn) { gfxSet3D(stereo); stereoOn = stereo; }
+        if (ok) {
+            // No player: title, menus, chapter cards, story screens. Depth by draw order there.
+            renderer.setOrderDepth(stereo && gm::instancesOf(playerObj).empty());
+            if (stereo) renderer.beginDeferred(mvp);
+            else renderer.begin(mvp);
+            {   // view circle: half-diagonal of the visible area in world units
+                float sc = cam.scale(), hw = 200.f / sc, hh = 120.f / sc;
+                gm::drawCull = {true, cam.cx, cam.cy, std::sqrt(hw * hw + hh * hh), 0};
+            }
+            // Chapter cards draw their gradient band from y=64 down, leaving a hard black bar across the
+            // top of the 3DS screen. Extend the band: fill the screen with its colours (color1 above,
+            // color2 below) before the scene, so the card reads edge to edge.
+            if (partTitleObj >= 0 && !gm::instancesOf(partTitleObj).empty()) {
+                gm::Inst* pt = gm::instancesOf(partTitleObj).front();
+                u32 c1 = gfx::gmColor((u32)gm::getv(pt, V_color1).inum(), 1.f);
+                u32 c2 = gfx::gmColor((u32)gm::getv(pt, V_color2).inum(), 1.f);
+                C3D_Mtx scr;
+                Mtx_OrthoTilt(&scr, 0.f, 400.f, 240.f, 0.f, 0.f, 1.f, true);
+                renderer.setMatrix(scr, false);
+                const float p[8] = {0, 0, 400, 0, 0, 240, 400, 240};
+                const u32 c[4] = {c1, c1, c2, c2};
+                renderer.quad4(p, c);
+                renderer.setMatrix(mvp);
+            }
+            gm::runPreDrawEvents(order);
+            if (stereo)
+                gView->drawMergedDepth(renderer, order, [](gm::Inst* i) { gm::runDrawEvent(i); },
+                                     [&](double d) { renderer.setParallax(parallaxForDepth(d)); });
+            else
+                gView->drawMerged(renderer, order, [](gm::Inst* i) { gm::runDrawEvent(i); });
+            gm::drawCull.on = false;
+            // Draw GUI layer (full-screen effects), fitted exactly to the top screen like GM's window.
+            if (gm::hasGuiEvents(order)) {
+                if (gm::gui.w <= 0 || gm::gui.h <= 0) {
+                    const gm::View& v = gm::views[0];
+                    bool port = gm::viewsEnabled && v.visible && v.wport > 0 && v.hport > 0;
+                    gm::gui.w = port ? v.wport : gm::roomWidth();
+                    gm::gui.h = port ? v.hport : gm::roomHeight();
+                }
+                gfx::Camera gc = cam;
+                gc.cx = (float)(gm::gui.w / 2);
+                gc.cy = (float)(gm::gui.h / 2);
+                gc.angleDeg = 0;
+                C3D_Mtx gm_;
+                gc.matrixScaled(gm_, 400.f / (float)gm::gui.w, 240.f / (float)gm::gui.h);
+                renderer.setMatrix(gm_, false);
+                gm::runGuiEvents(order);
+                renderer.setBlend(0);
+            }
+            // Leaving the pause room: its last frame skips the backdrop (the game deletes the screenshot
+            // and asks for the level), which would flash black. Show the frozen frame instead.
+            if (gm::currentRoom() == pauseRoom && gm::pendingRoom() >= 0 && gCaptureReady)
+                drawScreenCapture(0, 0, 1, 1, 0xFFFFFFFF);
+            if (stereo) {
+                renderer.endDeferred();
+                const float shift = slider * kStereoMaxShift;  // px per eye for the furthest layer
+                renderer.replayEye(-shift);                     // left eye (top target is bound)
+                C2D_TargetClear(topRight, C2D_Color32(bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF, 0xFF));
+                C3D_FrameDrawOn(topRight);
+                renderer.replayEye(shift);                      // right eye
+            } else {
+                renderer.end();
+            }
+        }
+        float drawMs = ticksToMs(svcGetSystemTick() - td);
+        if (frame < 5 || dev.tracing(frame)) bootLog("  top drawn");
+        logicAvg = logicAvg * 0.95f + logicMs * 0.05f;
+        drawAvg = drawAvg * 0.95f + drawMs * 0.05f;
+
+        C2D_Prepare();
+        C2D_SceneBegin(top);
+        char hdr[160];
+        const auto& rooms = names.section("rooms");
+        int cur = gm::currentRoom();
+        snprintf(hdr, sizeof hdr, "%s  logic %.2f ms  draw %.2f ms", cur >= 0 ? rooms[cur].c_str() : "?",
+                 logicAvg, drawAvg);
+        if (userSettings.perfInfo) {  // frame-info bar: Settings > PERF INFO (off by default)
+            C2D_DrawRectSolid(0, 0, 0.8f, 400, 13, C2D_Color32(0, 0, 0, 0xA0));
+            drawText(textBuf, hdr, 3, 1, 0.4f, 0xFFFFFFFF);
+        }
+        if (stereoOn && userSettings.perfInfo) {  // the dev line in both eyes, on the screen plane
+            C2D_SceneBegin(topRight);
+            C2D_DrawRectSolid(0, 0, 0.8f, 400, 13, C2D_Color32(0, 0, 0, 0xA0));
+            drawText(textBuf, hdr, 3, 1, 0.4f, 0xFFFFFFFF);
+        }
+
+        // ---- bottom screen: HUD (original fonts/sprites + imitation UI) through the batcher ----
+        C2D_Flush();
+        C2D_TargetClear(bottom, kBg);
+        C3D_FrameDrawOn(bottom);
+        if (hudOk) {
+            // Gameplay: the bottom screen's background is the level's "outside" gradient only.
+            float fx, fy;
+            bool floor = ok && hud.floorFocus(fx, fy);
+            if (floor) {
+                renderer.begin(bottomMvp);
+                u32 outTop = gfx::gmColor(gView->backgroundColor(), 1.f), outBot = outTop;
+                if (bgColorObj >= 0) {
+                    const auto& bgs = gm::instancesOf(bgColorObj);
+                    if (!bgs.empty()) {
+                        // objBackgroundColor paints a color1 -> color2 vertical gradient twice (normal,
+                        // then additive); continue it below the top screen: midpoint -> color2, doubled.
+                        u32 c1 = (u32)gm::getv(bgs.front(), V_color1).inum();
+                        u32 c2 = (u32)gm::getv(bgs.front(), V_color2).inum();
+                        auto dbl = [](u32 a, u32 b, float t) {
+                            u32 out = 0xFF000000u;
+                            for (int sh = 0; sh < 24; sh += 8) {
+                                float v = ((a >> sh) & 0xFF) * (1 - t) + ((b >> sh) & 0xFF) * t;
+                                out |= (u32)std::min(255.f, v * 2.f) << sh;
+                            }
+                            return out;
+                        };
+                        outTop = dbl(c1, c2, 0.5f);
+                        outBot = dbl(c1, c2, 1.f);
+                    }
+                }
+                {
+                    const float p[8] = {0, 0, 320, 0, 0, 240, 320, 240};
+                    const u32 c[4] = {outTop, outTop, outBot, outBot};
+                    renderer.quad4(p, c);
+                }
+            } else {
+                renderer.begin(bottomMvp);
+            }
+            hud.setFloor(floor);
+            hud.draw(renderer, frame, in);
+            renderer.end();
+            if (frame < 5 || dev.tracing(frame)) bootLog("  bottom drawn");
+        }
+        gm::Stats st = gm::stats();
+        const auto& players = gm::instancesOf(playerObj);
+        gm::Inst* pl = players.empty() ? nullptr : players.front();
+        char info[700];
+        snprintf(info, sizeof info,
+                 "TRANSPILED GML RUNNING\n"
+                 "instances %d  events run %d\n"
+                 "missing builtins hit %d  loop aborts %d\n"
+                 "sprite draws skipped %d (page not loaded)\n"
+                 "boot %.0f ms\n\n"
+                 "player %s %.1f, %.1f  dir %.0f\n"
+                 "view %.0f,%.0f %.0fx%.0f angle %.1f\n"
+                 "keys %s%s%s%s  mouse %s%s%s\n"
+                 "draw calls %d  vertices %d",
+                 st.instances, st.eventsRun, st.missingCount, st.loopAborts, gSpriteDrawFails, bootMs,
+                 pl ? gm_objects[pl->object].name : "none", pl ? pl->x : 0.0, pl ? pl->y : 0.0,
+                 pl ? gm::getv(pl, V_image_angle).num() : 0.0, v0.x, v0.y, v0.w, v0.h, v0.angle,
+                 gm::input.key['W'] ? "W" : "", gm::input.key['A'] ? "A" : "", gm::input.key['S'] ? "S" : "",
+                 gm::input.key['D'] ? "D" : "", gm::input.mouse[1] ? "L" : "", gm::input.mouse[2] ? "R" : "",
+                 gm::input.mouse[3] ? "M" : "", renderer.drawCalls(), renderer.vertices());
+        (void)kDim;
+        (void)kAqua;
+        C3D_FrameEnd(0);
+        if (dev.tracing(frame - 1)) bootLog("  frame end");
+
+        gm::finishFrame();
+        if (dev.tracing(frame - 1)) bootLog("  finish (room switch) done");
+
+        // Profiling window: reset after warm-up (mask menu, first room events), write 300 frames later.
+        if (frame == 120) { gm::prof.enabled = dev.profile; gm::profileReset(); }
+        if (frame == 420) gm::profileWrite("sdmc:/3ds/hm3ds/profile.log", logicAvg, drawAvg);
+
+        // SELECT (alone) writes a snapshot log for bug reports: every live object, player and camera,
+        // and the variables of every player-family instance (player, kill objects, scripted stand-ins).
+        const bool snapshot = !dev.fakeInput && (hidKeysDown() & KEY_SELECT) && !(hidKeysHeld() & KEY_START);
+        if (snapshot || frame == 60 || (frame % 150 == 0 && frame <= 1500) ||
+            std::find(dev.logAt.begin(), dev.logAt.end(), frame) != dev.logAt.end()) {
+            gm::writeMissingLog("sdmc:/3ds/hm3ds/missing.log");
+            char path[64];
+            snprintf(path, sizeof path, snapshot ? "sdmc:/3ds/hm3ds/snapshot-f%lu.log" : "sdmc:/3ds/hm3ds/run-f%lu.log",
+                     (unsigned long)frame);
+            FILE* f = fopen(path, "w");
+            if (f && snapshot) {
+                const auto& on = names.section("objects");
+                fprintf(f, "room %s  view %.0f,%.0f %.0fx%.0f angle %.1f\nall objects:",
+                        gm::currentRoom() >= 0 ? names.section("rooms")[gm::currentRoom()].c_str() : "?",
+                        gm::views[0].x, gm::views[0].y, gm::views[0].w, gm::views[0].h, gm::views[0].angle);
+                for (int o = 0; o < (int)on.size(); ++o) {
+                    int c = 0;
+                    for (gm::Inst* i : gm::instancesOf(o)) if (i->object == o) ++c;
+                    if (c) fprintf(f, " %s=%d", on[o].c_str(), c);
+                }
+                fprintf(f, "\n");
+                const auto& family = gm::instancesOf(playerObj);  // objPlayer and every child
+                for (size_t k = 0; k < family.size() && k < 4; ++k) {
+                    fprintf(f, "\n== %s at %.1f,%.1f\n", on[family[k]->object].c_str(), family[k]->x, family[k]->y);
+                    gm::dumpVars(family[k], f);
+                }
+            }
+            if (f) {
+                fprintf(f, "%s\nlogic avg %.2f ms, draw avg %.2f ms\nlast room load %.1f ms\n", info, logicAvg,
+                        drawAvg, gLastRoomLoadMs);
+                fprintf(f, "player overlaps %d solid instance(s)\n", overlappingSolids(pl));
+                for (const auto& w : dev.watch) {
+                    if (w == "*") {  // every object with live instances (direct instances only)
+                        const auto& on = names.section("objects");
+                        std::vector<int> cnt(on.size(), 0);
+                        for (int o = 0; o < (int)on.size(); ++o)
+                            for (gm::Inst* i : gm::instancesOf(o)) if (i->object == o) ++cnt[o];
+                        fprintf(f, "all objects:");
+                        for (int o = 0; o < (int)on.size(); ++o) if (cnt[o]) fprintf(f, " %s=%d", on[o].c_str(), cnt[o]);
+                        fprintf(f, "\n");
+                        continue;
+                    }
+                    int o = names.find("objects", w.c_str());
+                    const auto& v = o >= 0 ? gm::instancesOf(o) : std::vector<gm::Inst*>();
+                    fprintf(f, "watch %s: %d", w.c_str(), o >= 0 ? (int)v.size() : -1);
+                    for (size_t k = 0; k < v.size() && k < 3; ++k)
+                        fprintf(f, "  [%.0f,%.0f path %d spr %d]", v[k]->x, v[k]->y, (int)v[k]->path_index, v[k]->sprite_index);
+                    fputc('\n', f);
+                }
+                // Line-of-sight probe: walk from each watched enemy to the player in 3 px steps (as the
+                // game's own sight script does) and report the first blocking instance.
+                if (pl) {
+                    static const char* blockers[] = {"objSolid", "objDoorV", "objWallSoftH"};
+                    for (const char* en : {"objEnemyMelee", "objEnemy"}) {
+                        int eo = names.find("objects", en);
+                        const auto& ev = eo >= 0 ? gm::instancesOf(eo) : std::vector<gm::Inst*>();
+                        for (size_t k = 0; k < ev.size() && k < 2; ++k) {
+                            gm::Inst* e = ev[k];
+                            double dx = pl->x - e->x, dy = pl->y - e->y, d = std::sqrt(dx * dx + dy * dy);
+                            int steps = (int)std::lround(d / 3);
+                            double el, et, er, eb;
+                            gm::instanceBBox(e, e->x, e->y, el, et, er, eb);
+                            fprintf(f, "los %s#%zu dist %.0f bbox [%.0f,%.0f..%.0f,%.0f]: ", en, k, d, el, et, er, eb);
+                            bool hit = false;
+                            for (int s = 1; s <= steps && !hit; ++s) {
+                                double px = e->x + dx / d * 3 * s, py = e->y + dy / d * 3 * s;
+                                for (const char* b : blockers) {
+                                    int bo = names.find("objects", b);
+                                    gm::Value r = gm::f_instance_place(e, e, {gm::Value(px), gm::Value(py), gm::Value((double)bo)});
+                                    gm::Inst* bi = gm::instanceById(r.inum());
+                                    if (bi) {
+                                        double l, t, rr, bb;
+                                        gm::instanceBBox(bi, bi->x, bi->y, l, t, rr, bb);
+                                        fprintf(f, "BLOCKED at step %d/%d (%.0f,%.0f) by %s (as %s) bbox [%.0f,%.0f..%.0f,%.0f] solid %d",
+                                                s, steps, px, py, gm_objects[bi->object].name, b, l, t, rr, bb, (int)bi->solid);
+                                        hit = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            fprintf(f, "%s\n", hit ? "" : "clear");
+                        }
+                    }
+                }
+                {
+                    int po = names.find("objects", "objPlayer");
+                    gm::Value ex = gm::f_instance_exists(nullptr, nullptr, {gm::Value((double)po)});
+                    int alive = 0, total = 0;
+                    for (gm::Inst* i : gm::allInstances()) { ++total; if (gm::objectIsA(i->object, po)) ++alive; }
+                    fprintf(f, "check instance_exists(objPlayer)=%s  objPlayer-derived in all-list=%d of %d\n",
+                            ex.toString().c_str(), alive, total);
+                }
+                for (const auto& d : dev.dumpVars) {
+                    if (d == "global") { gm::dumpVars(gm::G, f); continue; }
+                    int o = names.find("objects", d.c_str());
+                    if (o < 0) continue;
+                    const auto& v = gm::instancesOf(o);
+                    for (size_t k = 0; k < v.size() && k < 2; ++k) gm::dumpVars(v[k], f);
+                }
+                fclose(f);
+            }
+        }
+    }
+
+    viewA.unload(bank);
+    viewB.unload(bank);
+    bank.unloadPages();
+    renderer.fini();
+    audio::exit();
+    romfsExit();
+    C2D_TextBufDelete(textBuf);
+    C2D_Fini();
+    C3D_Fini();
+    irrstExit();
+    gfxExit();
+    return 0;
+}
