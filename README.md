@@ -17,6 +17,9 @@
 > **Bring your own game.** This repo ships no game files. Sprites, sounds, music and code are extracted from your copy at build time, so the builds you make are yours alone.
 
 ## Install
+<p align="center">
+	<img src="https://github.com/saucekid/HM3DS/releases/download/v1.0/qr.png" width="300" alt="Release screenshot" />
+</p>
 
 1. Build `hm3ds.cia` (below).
 2. Put it on the SD card, or run `python tools/serve_cia.py` and scan the QR code with FBI → *Remote Install*.
