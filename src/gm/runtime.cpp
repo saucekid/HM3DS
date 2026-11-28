@@ -122,6 +122,7 @@ Inst* createRaw(double x, double y, int object) {
     W.all.push_back(i);
     W.byId[i->id] = i;
     for (int o = object; o >= 0; o = gm_objects[o].parent) W.byObject[o].push_back(i);
+    gridMarkDirty(i);
     return i;
 }
 
@@ -310,8 +311,8 @@ void setv(Inst* i, int vid, const Value& v) {
     if (vid >= kBuiltinVarCount) { i->slot((uint16_t)vid) = v; return; }
     double d = v.num();
     switch (vid) {
-        case V_x: i->x = d; return;
-        case V_y: i->y = d; return;
+        case V_x: i->x = d; gridMarkDirty(i); return;
+        case V_y: i->y = d; gridMarkDirty(i); return;
         case V_xprevious: i->xprevious = d; return;
         case V_yprevious: i->yprevious = d; return;
         case V_xstart: i->xstart = d; return;
@@ -323,15 +324,15 @@ void setv(Inst* i, int vid, const Value& v) {
         case V_friction: i->friction = d; return;
         case V_gravity: i->gravity = d; return;
         case V_gravity_direction: i->gravity_direction = d; return;
-        case V_sprite_index: i->sprite_index = v.inum(); return;
+        case V_sprite_index: i->sprite_index = v.inum(); gridMarkDirty(i); return;
         case V_image_index: i->image_index = d; return;
         case V_image_speed: i->image_speed = d; return;
-        case V_image_xscale: i->image_xscale = d; return;
-        case V_image_yscale: i->image_yscale = d; return;
-        case V_image_angle: i->image_angle = d; return;
+        case V_image_xscale: i->image_xscale = d; gridMarkDirty(i); return;
+        case V_image_yscale: i->image_yscale = d; gridMarkDirty(i); return;
+        case V_image_angle: i->image_angle = d; gridMarkDirty(i); return;
         case V_image_alpha: i->image_alpha = d; return;
         case V_image_blend: i->image_blend = d; return;
-        case V_mask_index: i->mask_index = v.inum(); return;
+        case V_mask_index: i->mask_index = v.inum(); gridMarkDirty(i); return;
         case V_depth: i->depth = d; return;
         case V_visible: i->visible = truthy(v); return;
         case V_solid: i->solid = truthy(v); return;
@@ -650,6 +651,7 @@ void instanceDestroy(Inst* i, bool runDestroyEvent) {
 }
 
 void deactivate(const WithList& insts) {
+    gridInvalidate();
     for (Inst* i : insts) {
         if (!i->alive) continue;
         removeFromLists(i);
@@ -658,6 +660,7 @@ void deactivate(const WithList& insts) {
 }
 
 void activateObject(int object) {
+    gridInvalidate();
     std::vector<Inst*> keep;
     for (Inst* i : W.inactive) {
         if (!i->alive) continue;
@@ -708,6 +711,7 @@ static void trace(const char* what, const char* name = nullptr) {
 }
 
 void enterRoom(int room) {
+    gridInvalidate();
     trace("enter", nullptr);
     RoomSetup rs;
     if (!W.loader || !W.loader(room, rs)) { missing("room load failed"); return; }
@@ -831,10 +835,102 @@ struct PhaseTimer {
     ~PhaseTimer() { if (prof.enabled) prof.phase[ph] += svcGetSystemTick() - t0; }
 };
 
+// ------------------------------------------------------------------ collision grid
+bool gridEnabled = true, gridCheck = false;
+int gridMismatches = 0;
+std::string gridMismatchInfo;
+namespace {
+constexpr double kCell = 64.0;
+struct Grid {
+    int cols = 0, rows = 0;
+    std::vector<std::vector<Inst*>> cells;
+    std::vector<Inst*> dirty;
+    uint32_t stamp = 0;
+    bool rebuild = true;
+} gGrid;
+
+void cellRange(double l, double t, double r, double b, int& x0, int& y0, int& x1, int& y1) {
+    auto cl = [](double v, int n) { return v < 0 ? 0 : v >= n ? n - 1 : (int)v; };
+    x0 = cl(std::floor(l / kCell), gGrid.cols); x1 = cl(std::floor((r - 1e-6) / kCell), gGrid.cols);
+    y0 = cl(std::floor(t / kCell), gGrid.rows); y1 = cl(std::floor((b - 1e-6) / kCell), gGrid.rows);
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+}
+
+void gridFile(Inst* i) {
+    i->gridDirty = false;
+    i->gx0 = -1;
+    if (!i->alive || (i->mask_index < 0 && i->sprite_index < 0)) return;
+    double l, t, r, b;
+    instanceBBox(i, i->x, i->y, l, t, r, b);
+    if (!(l == l) || !(t == t) || !(r == r) || !(b == b)) return;  // NaN: unfiled (boxes can't overlap anyway)
+    cellRange(l, t, r, b, i->gx0, i->gy0, i->gx1, i->gy1);
+    for (int y = i->gy0; y <= i->gy1; ++y)
+        for (int x = i->gx0; x <= i->gx1; ++x) gGrid.cells[(size_t)y * gGrid.cols + x].push_back(i);
+}
+
+void gridUnfile(Inst* i) {
+    if (i->gx0 < 0) return;
+    for (int y = i->gy0; y <= i->gy1; ++y)
+        for (int x = i->gx0; x <= i->gx1; ++x) {
+            std::vector<Inst*>& c = gGrid.cells[(size_t)y * gGrid.cols + x];
+            for (size_t k = 0; k < c.size(); ++k)
+                if (c[k] == i) { c[k] = c.back(); c.pop_back(); break; }
+        }
+    i->gx0 = -1;
+}
+
+void gridPrepare() {
+    if (gGrid.rebuild) {
+        gGrid.rebuild = false;
+        gGrid.cols = std::max(1, (int)std::ceil(std::max(1, W.roomWidth) / kCell));
+        gGrid.rows = std::max(1, (int)std::ceil(std::max(1, W.roomHeight) / kCell));
+        gGrid.cells.resize((size_t)gGrid.cols * gGrid.rows);
+        for (auto& c : gGrid.cells) c.clear();
+        gGrid.dirty.clear();
+        for (Inst* i : W.all) gridFile(i);
+        return;
+    }
+    for (Inst* i : gGrid.dirty) {
+        if (!i->gridDirty) continue;
+        gridUnfile(i);
+        gridFile(i);
+    }
+    gGrid.dirty.clear();
+}
+}  // namespace
+
+void gridInvalidate() {
+    gGrid.rebuild = true;
+    gGrid.dirty.clear();  // may hold instances about to be freed
+}
+
+void gridMarkDirty(Inst* i) {
+    if (gGrid.rebuild || i->gridDirty) return;
+    i->gridDirty = true;
+    gGrid.dirty.push_back(i);
+}
+
+void gridQuery(double l, double t, double r, double b, std::vector<Inst*>& out) {
+    out.clear();
+    gridPrepare();
+    int x0, y0, x1, y1;
+    cellRange(l, t, r, b, x0, y0, x1, y1);
+    uint32_t st = ++gGrid.stamp;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+            for (Inst* c : gGrid.cells[(size_t)y * gGrid.cols + x]) {
+                if (c->gridStamp == st) continue;
+                c->gridStamp = st;
+                if (c->alive) out.push_back(c);
+            }
+}
+
 void step() {
     // GM order: object by object in project resource order, instances in creation order within an
     // object. Creation order alone broke the camera once the player was re-created after a ground
     // kill: objEffector then saved the view before the player moved it, and restored it in Draw.
+    gridInvalidate();  // refiled from scratch once per frame (also repairs anything a hook missed)
     std::vector<Inst*> snap(W.all);
     std::stable_sort(snap.begin(), snap.end(), [](const Inst* a, const Inst* b) {
         int ra = gm_event_rank[a->object], rb = gm_event_rank[b->object];
@@ -883,6 +979,7 @@ void step() {
             }
             i->x += i->hspeed;
             i->y += i->vspeed;
+            if (i->hspeed != 0 || i->vspeed != 0) gridMarkDirty(i);
         }
     }
     {
@@ -902,7 +999,7 @@ void step() {
                         double bl, bt, br, bb;
                         instanceBBox(b, b->x, b->y, bl, bt, br, bb);
                         if (al < br && bl < ar && at < bb && bt < ab && masksOverlap(a, a->x, a->y, b, b->x, b->y)) {
-                            if (a->solid || b->solid) { a->x = a->xprevious; a->y = a->yprevious; }
+                            if (a->solid || b->solid) { a->x = a->xprevious; a->y = a->yprevious; gridMarkDirty(a); }
                             runEvent(e->fn, o, EvCollision, e->number, a, b);
                         }
                     }
@@ -967,6 +1064,7 @@ bool requestLoadState(const std::string& key) {
 }
 
 static void applyLoad(const Snapshot& s) {
+    gridInvalidate();
     for (Inst* i : std::vector<Inst*>(W.all)) { i->alive = false; removeFromLists(i); }
     for (Inst* i : W.inactive) i->alive = false;
     W.inactive.clear();
@@ -1001,6 +1099,7 @@ static void applyLoad(const Snapshot& s) {
 // game_restart, GM 1.4 style: every instance goes (persistent ones too, no events), kept persistent
 // rooms are forgotten, then the game starts again at the first room. Globals are kept, as in GM.
 static void applyRestart() {
+    gridInvalidate();
     for (Inst* i : W.all) i->alive = false;
     for (Inst* i : W.inactive) i->alive = false;
     for (auto& kv : W.stashes) {
@@ -1021,6 +1120,7 @@ static void applyRestart() {
 }
 
 void finishFrame() {
+    gridInvalidate();  // instances are freed below and rooms may change
     if (gRestartPending) {
         gRestartPending = false;
         gPendingLoad.clear();

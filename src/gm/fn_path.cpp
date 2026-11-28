@@ -228,6 +228,7 @@ GMFUNC(path_start) {
     pathPoint(*p, 0, x, y);
     self->x = x + pr.ox;
     self->y = y + pr.oy;
+    gm::gridMarkDirty(self);
     return Value();
 }
 GMFUNC(path_end) { (void)other; (void)args; if (self) { self->path_index = -1; self->path_speed = 0; } return Value(); }
@@ -259,6 +260,7 @@ void pathStep(Inst* i) {
     pathPoint(*p, i->path_position, x, y);
     i->x = x + pr.ox;
     i->y = y + pr.oy;
+    gm::gridMarkDirty(i);
     if (i->x != px || i->y != py)
         i->direction = std::fmod(std::atan2(-(i->y - py), i->x - px) * 180.0 / M_PI + 360.0, 360.0);
     if (ended) {

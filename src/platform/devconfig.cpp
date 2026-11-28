@@ -22,6 +22,8 @@ void DevConfig::load(const char* path) {
         if (!strcmp(k, "room")) room = v;
         else if (!strcmp(k, "level")) level = v;
         else if (!strcmp(k, "killall")) killAll = (unsigned)atoi(v);
+        else if (!strcmp(k, "grid")) grid = atoi(v);
+        else if (!strcmp(k, "gridcheck")) gridCheck = atoi(v);
         else if (!strcmp(k, "scale")) scaleMode = !strcmp(v, "crop") ? 0 : !strcmp(v, "fill") ? 1 : !strcmp(v, "fit") ? 2 : -1;
         else if (!strcmp(k, "angle")) angle = strtof(v, nullptr);
         else if (!strcmp(k, "zoom")) zoom = strtof(v, nullptr);

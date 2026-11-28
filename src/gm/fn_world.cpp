@@ -27,10 +27,27 @@ bool hasMask(Inst* i) { return (i->mask_index >= 0 ? i->mask_index : i->sprite_i
 // Candidates for a GM "obj" argument: object (with children), instance id or all.
 gm::WithList candidates(Inst* self, Inst* other, const Value& obj) { return gm::with_targets(self, other, obj); }
 
-Inst* firstMeeting(Inst* self, Inst* other, double x, double y, const Value& obj) {
-    ++gm::prof.collisionQueries;
-    if (!self || !hasMask(self)) return nullptr;
-    Box a = boxAt(self, x, y);
+// ---- collision queries: the grid gives the nearby instances; lists of a few instances (one object
+// type, an id) are scanned directly. Answers match the full scan, including which hit is "first".
+constexpr size_t kGridMin = 24;  // object lists shorter than this are scanned directly
+std::vector<Inst*> gNear;        // grid query results (queries don't nest)
+
+bool matches(const Inst* c, int t) { return t == -3 || gm::objectIsA(c->object, t); }
+bool gridFor(int t) {
+    if (!gm::gridEnabled) return false;
+    if (t == -3) return true;
+    return t >= 0 && t < gm::kInstanceIdBase && gm::instancesOf(t).size() >= kGridMin;
+}
+void mismatch(const char* what, Inst* self, Inst* a, Inst* b) {
+    ++gm::gridMismatches;
+    if (gm::gridMismatchInfo.size() > 600) return;
+    char m[160];
+    snprintf(m, sizeof m, "%s by %s: grid %s, scan %s\n", what, self ? gm_objects[self->object].name : "-",
+             a ? gm_objects[a->object].name : "none", b ? gm_objects[b->object].name : "none");
+    gm::gridMismatchInfo += m;
+}
+
+Inst* firstMeetingScan(Inst* self, Inst* other, double x, double y, const Value& obj, const Box& a) {
     for (Inst* c : candidates(self, other, obj)) {
         if (c == self || !c->alive || !hasMask(c)) continue;
         ++gm::prof.boxTests;
@@ -39,10 +56,30 @@ Inst* firstMeeting(Inst* self, Inst* other, double x, double y, const Value& obj
     return nullptr;
 }
 
-bool solidAt(Inst* self, double x, double y) {
+Inst* firstMeeting(Inst* self, Inst* other, double x, double y, const Value& obj) {
     ++gm::prof.collisionQueries;
-    if (!self || !hasMask(self)) return false;
+    if (!self || !hasMask(self)) return nullptr;
     Box a = boxAt(self, x, y);
+    int t = obj.inum();
+    if (!gridFor(t)) return firstMeetingScan(self, other, x, y, obj, a);
+    gm::gridQuery(a.l, a.t, a.r, a.b, gNear);
+    Inst* hit = nullptr;
+    int hits = 0;
+    for (Inst* c : gNear) {
+        if (c == self || !hasMask(c) || !matches(c, t)) continue;
+        ++gm::prof.boxTests;
+        if (overlap(a, boxAt(c, c->x, c->y)) && gm::masksOverlap(self, x, y, c, c->x, c->y)) { hit = c; ++hits; }
+    }
+    // Several hits: the first one in the game's own instance order, as the full scan returns.
+    if (hits > 1) hit = firstMeetingScan(self, other, x, y, obj, a);
+    if (gm::gridCheck) {
+        Inst* scan = firstMeetingScan(self, other, x, y, obj, a);
+        if (scan != hit) mismatch("place_meeting", self, hit, scan);
+    }
+    return hit;
+}
+
+bool solidScan(Inst* self, double x, double y, const Box& a) {
     for (Inst* c : gm::allInstances()) {
         if (c == self || !c->solid || !c->alive || !hasMask(c)) continue;
         ++gm::prof.boxTests;
@@ -51,10 +88,48 @@ bool solidAt(Inst* self, double x, double y) {
     return false;
 }
 
+bool solidAt(Inst* self, double x, double y) {
+    ++gm::prof.collisionQueries;
+    if (!self || !hasMask(self)) return false;
+    Box a = boxAt(self, x, y);
+    if (!gm::gridEnabled) return solidScan(self, x, y, a);
+    gm::gridQuery(a.l, a.t, a.r, a.b, gNear);
+    bool hit = false;
+    for (Inst* c : gNear) {
+        if (c == self || !c->solid || !hasMask(c)) continue;
+        ++gm::prof.boxTests;
+        if (overlap(a, boxAt(c, c->x, c->y)) && gm::masksOverlap(self, x, y, c, c->x, c->y)) { hit = true; break; }
+    }
+    if (gm::gridCheck && solidScan(self, x, y, a) != hit) mismatch("place_free", self, nullptr, nullptr);
+    return hit;
+}
+
 bool pointIn(Inst* c, double px, double py) {
     if (!hasMask(c)) return false;
     Box b = boxAt(c, c->x, c->y);
     return px >= b.l && px < b.r && py >= b.t && py < b.b && gm::maskContains(c, px, py);
+}
+
+// First instance of `obj` (in the game's order) whose mask contains the point.
+Inst* firstAtPointScan(Inst* self, Inst* other, const Value& obj, double px, double py, bool notme) {
+    for (Inst* c : gm::with_targets(self, other, obj))
+        if (c->alive && !(notme && c == self) && pointIn(c, px, py)) return c;
+    return nullptr;
+}
+Inst* firstAtPoint(Inst* self, Inst* other, const Value& obj, double px, double py, bool notme) {
+    int t = obj.inum();
+    if (!gridFor(t)) return firstAtPointScan(self, other, obj, px, py, notme);
+    gm::gridQuery(px, py, px + 1, py + 1, gNear);
+    Inst* hit = nullptr;
+    int hits = 0;
+    for (Inst* c : gNear)
+        if (!(notme && c == self) && matches(c, t) && pointIn(c, px, py)) { hit = c; ++hits; }
+    if (hits > 1) hit = firstAtPointScan(self, other, obj, px, py, notme);
+    if (gm::gridCheck) {
+        Inst* scan = firstAtPointScan(self, other, obj, px, py, notme);
+        if (scan != hit) mismatch("position", self, hit, scan);
+    }
+    return hit;
 }
 
 // Segment vs box (Liang-Barsky).
@@ -137,19 +212,14 @@ GMFUNC(place_meeting) { return Value(firstMeeting(self, other, N(0), N(1), A(2))
 GMFUNC(instance_place) { Inst* i = firstMeeting(self, other, N(0), N(1), A(2)); return Value(i ? (double)i->id : kNoone); }
 GMFUNC(place_free) { (void)other; return Value(!solidAt(self, N(0), N(1))); }
 GMFUNC(place_empty) { return Value(firstMeeting(self, other, N(0), N(1), Value(-3.0)) == nullptr); }
-GMFUNC(position_meeting) {
-    for (Inst* c : gm::with_targets(self, other, A(2))) if (c->alive && pointIn(c, N(0), N(1))) return Value(1.0);
-    return Value(0.0);
-}
+GMFUNC(position_meeting) { return Value(firstAtPoint(self, other, A(2), N(0), N(1), false) ? 1.0 : 0.0); }
 GMFUNC(instance_position) {
-    for (Inst* c : gm::with_targets(self, other, A(2))) if (c->alive && pointIn(c, N(0), N(1))) return Value((double)c->id);
-    return Value(kNoone);
+    Inst* c = firstAtPoint(self, other, A(2), N(0), N(1), false);
+    return Value(c ? (double)c->id : kNoone);
 }
 GMFUNC(collision_point) {
-    bool notme = gm::truthy(A(4));
-    for (Inst* c : gm::with_targets(self, other, A(2)))
-        if (c->alive && !(notme && c == self) && pointIn(c, N(0), N(1))) return Value((double)c->id);
-    return Value(kNoone);
+    Inst* c = firstAtPoint(self, other, A(2), N(0), N(1), gm::truthy(A(4)));
+    return Value(c ? (double)c->id : kNoone);
 }
 GMFUNC(collision_rectangle) {
     Box r{std::min(N(0), N(2)), std::min(N(1), N(3)), std::max(N(0), N(2)) + 1, std::max(N(1), N(3)) + 1};
@@ -204,15 +274,35 @@ GMFUNC(move_contact_solid) {
     for (double d = 0; d < maxd; d += 1) {
         if (solidAt(self, self->x + dx, self->y + dy)) break;
         self->x += dx; self->y += dy;
+        gm::gridMarkDirty(self);
     }
     return Value();
 }
+// GM's simple (non-precise) bounce: if the next step would hit something, reverse the blocked
+// components of the motion; a corner (only the diagonal step blocked) reverses both. Called from
+// collision events after the runtime has moved the instance back to its previous position.
+static void bounce(Inst* self, bool solidOnly) {
+    if (!self) return;
+    double h = self->hspeed, v = self->vspeed;
+    auto hit = [&](double x, double y) {
+        return solidOnly ? solidAt(self, x, y) : firstMeeting(self, nullptr, x, y, Value(-3.0)) != nullptr;
+    };
+    if (!hit(self->x + h, self->y + v)) return;
+    bool hb = hit(self->x + h, self->y), vb = hit(self->x, self->y + v);
+    if (hb) h = -h;
+    if (vb) v = -v;
+    if (!hb && !vb) { h = -h; v = -v; }
+    gm::setv(self, V_hspeed, Value(h));
+    gm::setv(self, V_vspeed, Value(v));
+}
+GMFUNC(move_bounce_solid) { (void)other; (void)args; bounce(self, true); return Value(); }
+GMFUNC(move_bounce_all) { (void)other; (void)args; bounce(self, false); return Value(); }
 GMFUNC(move_outside_solid) {
     (void)other;
     if (!self) return Value();
     double dir = N(0) * M_PI / 180.0, maxd = N(1) <= 0 ? 1000 : N(1);
     double dx = std::cos(dir), dy = -std::sin(dir);
-    for (double d = 0; d < maxd && solidAt(self, self->x, self->y); d += 1) { self->x += dx; self->y += dy; }
+    for (double d = 0; d < maxd && solidAt(self, self->x, self->y); d += 1) { self->x += dx; self->y += dy; gm::gridMarkDirty(self); }
     return Value();
 }
 GMFUNC(move_towards_point) {

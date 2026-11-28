@@ -574,6 +574,8 @@ int main() {
     ui::Hud hud;
     bool hudOk = ok && hud.init(names, bank, fonts);
     devtools::init(names);
+    if (dev.grid == 0) gm::gridEnabled = false;
+    gm::gridCheck = dev.gridCheck != 0;
     C3D_Mtx bottomMvp;  // 320x240 bottom screen, pixel coordinates
     Mtx_OrthoTilt(&bottomMvp, 0.f, 320.f, 240.f, 0.f, 0.f, 1.f, true);
 
@@ -622,7 +624,7 @@ int main() {
         cam.viewH = (float)v0.h;
         bridgeInput(in, raw, cam, touch);
         for (const auto& pa : dev.playerAts) if (frame == pa.frame) {
-            for (gm::Inst* p : gm::instancesOf(playerObj)) { p->x = p->xprevious = pa.x; p->y = p->yprevious = pa.y; }
+            for (gm::Inst* p : gm::instancesOf(playerObj)) { p->x = p->xprevious = pa.x; p->y = p->yprevious = pa.y; gm::gridMarkDirty(p); }
         }
         for (const auto& sp : dev.spawns) {
             if (sp.frame != frame) continue;
@@ -923,6 +925,8 @@ int main() {
                         drawAvg, gLastRoomLoadMs);
                 fprintf(f, "player overlaps %d solid instance(s)\n", overlappingSolids(pl));
                 fprintf(f, "%s\n", devtools::blockersLine().c_str());
+                if (gm::gridCheck)
+                    fprintf(f, "grid check: %d mismatches\n%s", gm::gridMismatches, gm::gridMismatchInfo.c_str());
                 fprintf(f, "gpu cmdbuf %.0f%% last frame, %.0f%% peak\n", gCmdUse * 100, gCmdMax * 100);
                 fprintf(f, "verts last frame %d, dropped %d, cmds %d\n", renderer.lastUsed(), renderer.lastDropped(),
                         renderer.lastCmds());

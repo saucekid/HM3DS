@@ -118,36 +118,27 @@ void Hud::text(gfx::Renderer& r, int font, float x, float y, const char* s, floa
     fonts_->draw(r, *bank_, font, x, y, s, scale, scale, angle, color, halign, 0);
 }
 
-// Animated title in the style of the pause screen's heading: each letter is a stack of copies
-// shading from dark teal to white and rising slightly, with the stack height of each letter
-// swelling and shrinking in a wave that travels across the word.
+// The game's NEW WEAPON heading (objWeaponUnlock): the whole word drawn as a stack of up to 22
+// copies in fntPointShow, each 0.5 px higher and 1% larger, shading from a purple/fuchsia pulse to
+// white. The stack's height breathes (7 + 15 cos(dir * 3)), dir advancing 1 per frame as in the game.
+// `scale` enlarges the whole thing for the bottom screen.
 void Hud::drawTitleWave(gfx::Renderer& r, u32 frame, const char* text, float cx, float cy) {
-    int font = fntUnlock_ >= 0 ? fntUnlock_ : uiFont();
-    const float sc = 0.9f;
-    std::string s(text);
-    float total = 0, th = 0;
-    std::vector<float> adv(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        float w, h;
-        fonts_->measure(font, s.substr(i, 1), w, h);
-        adv[i] = w * sc;
-        total += adv[i];
-        th = std::max(th, h * sc);
-    }
-    float x = cx - total / 2, t = frame * 0.12f;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] != ' ') {
-            int layers = 5 + (int)std::lround(4 * std::cos(t + i * 1.05f));
-            for (int k = 0; k < layers; ++k) {
-                float f = layers > 1 ? (float)k / (layers - 1) : 1.f;  // 0 = deepest copy, 1 = top
-                u8 rC = (u8)(0x00 + (0xFF - 0x00) * f), gC = (u8)(0x80 + (0xFF - 0x80) * f),
-                   bC = (u8)(0x80 + (0xFF - 0x80) * f);
-                float s2 = sc * (1 + k * 0.01f);
-                fonts_->draw(r, *bank_, font, x, cy - th / 2 - k * 0.8f, s.substr(i, 1).c_str(), s2, s2, 0,
-                             rgba(rC, gC, bC), 0, 0);
-            }
-        }
-        x += adv[i];
+    const int font = uiFont();  // fntPointShow
+    const double dir = frame, rad = M_PI / 180.0;
+    int texts = (int)(7 + 15 * std::cos(dir * 3 * rad));
+    texts = std::clamp(texts, 1, 22);
+    // merge_color(c_purple, c_fuchsia, 0.5 + 0.5 cos(dir * 3.232)): purple (128,0,128) -> fuchsia (255,0,255)
+    double p = 0.5 + 0.5 * std::cos(dir * 3.232 * rad);
+    double baseR = 128 + (255 - 128) * p, baseB = baseR;
+    float tw, th;
+    fonts_->measure(font, text, tw, th);
+    // As large as fits: the tallest stack's top copy (scale * 1.21) stays 24 px inside the edges.
+    const float scale = std::min(1.6f, (320.f - 48.f) / (std::max(1.f, tw) * 1.21f));
+    for (int i = 0; i < texts; ++i) {
+        double w = i / 22.0;  // toward white
+        u8 cr = (u8)(baseR + (255 - baseR) * w), cg = (u8)(0 + 255 * w), cb = (u8)(baseB + (255 - baseB) * w);
+        float s = scale * (1 + i * 0.01f);
+        fonts_->draw(r, *bank_, font, cx, cy - th * s / 2 - i * 0.5f * scale, text, s, s, 0, rgba(cr, cg, cb), 1, 0);
     }
 }
 
@@ -208,26 +199,12 @@ void Hud::drawStrip(gfx::Renderer& r, u32 frame) {
     char buf[48];
     gm::Inst* pl = first(objPlayer_);
     std::string wn = pl ? weaponName(*bank_, pl->sprite_index) : "";
-    // Attack animations that aren't weapons (face kick...) keep showing the weapon actually held.
-    if (wn == "FACEKICK" || wn.rfind("KICK", 0) == 0) wn = lastWeapon_;
+    // Attack animations that aren't weapons (face kick, door bash...) keep showing the weapon held.
+    if (wn == "FACEKICK" || wn.rfind("KICK", 0) == 0 || wn.find("BASH") != std::string::npos) wn = lastWeapon_;
     else if (!wn.empty()) lastWeapon_ = wn;
-    const u32 quiet = rgba(0x9A, 0x8C, 0xB0);
-    if (pl && !wn.empty() && wn != "UNARMED") {
+    // Weapon name only (no ammo count); nothing while unarmed.
+    if (pl && !wn.empty() && wn != "UNARMED" && wn.find("BASH") == std::string::npos)
         text(r, uiFont(), 8, 7, wn.c_str(), 0.7f, rgba(0xE0, 0xE0, 0xE8));
-        // Ammo only for the guns (the weapons the game's scrGetAmmo gives ammo to), not melee.
-        static const char* const kGuns[] = {"DOUBLEBARREL", "M16", "MP5", "SHOTGUN", "SILENCER"};
-        bool gun = false;
-        for (const char* g : kGuns) gun |= wn == g;
-        if (gun) {
-            int ammo = gm::getv(pl, V_ammo).inum();
-            float tw, th;
-            fonts_->measure(uiFont(), wn, tw, th);
-            snprintf(buf, sizeof buf, "%d", ammo);
-            text(r, uiFont(), 16 + tw * 0.7f, 7, buf, 0.7f, ammo > 0 ? alpha(kAqua, 0xE0) : rgba(0xC0, 0x40, 0x70));
-        }
-    } else {
-        (void)quiet;  // no weapon: the strip stays empty
-    }
     int combo = gm::getv(gm::G, V_combo).inum();
     if (combo > 1) {
         snprintf(buf, sizeof buf, "%dX COMBO", combo);

@@ -164,6 +164,7 @@ void runPending() {
             double x = e->x + gm::getv(e, V_addx).num() * 16, y = e->y + gm::getv(e, V_addy).num() * 16;
             p->x = p->xprevious = x;
             p->y = p->yprevious = y;
+            gm::gridMarkDirty(p);
         }
     }
 }

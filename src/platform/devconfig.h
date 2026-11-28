@@ -71,7 +71,8 @@ struct DevConfig {
     // destroy=<frame>:<obj>,...  dev-only: instance_destroy every instance of obj
     // level=<room>  dev-only: start that floor through the chapter card (rmChapter), as level select does
     std::string level;
-    unsigned killAll = 0;  // killall=<frame>: the DEV tab's KILL ALL at that frame
+    unsigned killAll = 0;
+    int grid = -1, gridCheck = 0;  // grid=0 turns the collision grid off; gridcheck=1 compares it with full scans  // killall=<frame>: the DEV tab's KILL ALL at that frame
     struct Spawn { unsigned frame; std::string obj; float x, y, dir, speed; bool destroy; };
     std::vector<Spawn> spawns;
     bool loaded = false;

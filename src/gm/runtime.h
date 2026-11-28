@@ -43,6 +43,10 @@ struct Inst {
     std::vector<std::pair<uint16_t, Value>> vars;  // sorted by id
     // Bounding-box cache (valid while position, mask/sprite, scale and angle are unchanged).
     struct BBoxCache { double x, y, xs, ys, ang, l, t, r, b; int spr = -2; } bbox;
+    // Collision grid registration (cells it was filed under; gx0 < 0 = not filed).
+    int gx0 = -1, gy0 = 0, gx1 = -1, gy1 = 0;
+    uint32_t gridStamp = 0;
+    bool gridDirty = false;
 
     Inst() { for (double& a : alarm) a = -1; }
     Value* find(uint16_t vid);
@@ -120,6 +124,17 @@ bool requestLoadState(const std::string& key);   // game_load: restored at the e
 struct SpriteInfo { int w, h, xorig, yorig, bboxL, bboxT, bboxR, bboxB, frames; bool precise; };
 bool spriteInfo(int sprite, SpriteInfo& out);
 void instanceBBox(Inst* inst, double x, double y, double& l, double& t, double& r, double& b);
+// ---- collision grid: instances filed by bounding box in 64 px cells, so collision queries look
+// only at nearby instances. Position/shape changes mark an instance dirty; it is refiled before the
+// next query. Changes to the active set (rooms, loads, deactivation, end of frame) rebuild it.
+void gridMarkDirty(Inst* i);
+void gridInvalidate();
+// Alive active instances filed in cells touching [l, r) x [t, b): deduplicated, in no set order.
+void gridQuery(double l, double t, double r, double b, std::vector<Inst*>& out);
+extern bool gridEnabled;      // dev.ini grid=0 turns it off
+extern bool gridCheck;        // dev.ini gridcheck=1: every grid answer is compared with a full scan
+extern int gridMismatches;
+extern std::string gridMismatchInfo;  // first few differences, for the run log
 // After the boxes overlap: precise test when either instance's mask sprite has a pixel mask
 // (GM precise collision; only sprites whose shape differs from their box carry one).
 bool masksOverlap(Inst* a, double ax, double ay, Inst* b, double bx, double by);
