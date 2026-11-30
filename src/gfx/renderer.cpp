@@ -91,7 +91,7 @@ void Renderer::replay(Recording& rec, float dx, float dy, float xs, float ys, u3
     if (rec.vertCount > g.cap[g.cur]) {
         int cap = rec.vertCount + rec.vertCount / 2 + 600;
         Vertex* nb = static_cast<Vertex*>(linearAlloc(sizeof(Vertex) * cap));
-        if (!nb) return;
+        if (!nb) { ++allocFails; return; }  // out of linear memory: this surface is skipped this frame
         if (uploaded) {
             memcpy(nb, sb.verts, sizeof(Vertex) * uploaded);
             GSPGPU_FlushDataCache(nb, sizeof(Vertex) * uploaded);

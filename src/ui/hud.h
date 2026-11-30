@@ -2,6 +2,7 @@
 
 #include <3ds.h>
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -94,6 +95,7 @@ private:
     int sprCursor_ = -1, sprCursorAction_ = -1, sprNoise_ = -1, sprScanlines_ = -1;
     bool touchHeld_ = false;
     float lastTouchX_ = 160, lastTouchY_ = 120;
+    std::vector<std::array<float, 4>> boxRects_;  // top-bar UI boxes this frame (scanlines go over them)
     bool restartDown_ = false;
     int objPause_ = -1, objPauseUpd_ = -1, objPuzzle_ = -1;
     int objLetter_ = -1, objLetterDone_ = -1, objLetterSocket_ = -1;  // puzzle pieces (mirrored on the touchpad)

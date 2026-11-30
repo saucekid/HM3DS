@@ -111,6 +111,7 @@ const input::Bindings* gBindings = nullptr;  // for translating the game's key p
 int gSpriteDrawFails = 0;
 float gCmdUse = 0, gCmdMax = 0;
 float gLogicMax = 0; unsigned long gLogicMaxFrame = 0;
+unsigned gSnapFrame = 0;  // SELECT snapshot: dump this frame's screens next frame
 double gRoomSteps = 0;  // steps since the current room started (background layer scrolling)
 int gStepRoom = -1;  // C3D command buffer use: last frame, peak
 
@@ -740,8 +741,12 @@ int main() {
         if (gCaptureWanted) { captureTopScreen(top); gCaptureWanted = false; }  // before the clear
         renderer.frameStart();
         if (ok) renderSurfaceTargets();  // lighting surfaces (render-to-texture) before the top screen
-        for (unsigned sf : dev.shots)  // dev: dump the previous frame's top screen (tiled RGBA8)
+        // dev shots, and the frame a SELECT snapshot was taken on (so a hardware-only glitch can be seen)
+        std::vector<unsigned> dumpNow(dev.shots.begin(), dev.shots.end());
+        if (gSnapFrame) dumpNow.push_back(gSnapFrame);
+        for (unsigned sf : dumpNow)  // dump the previous frame's screens (tiled RGBA8)
             if (frame == sf + 1) {
+                if (sf == gSnapFrame) gSnapFrame = 0;
                 char path[64];
                 snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u.raw", sf);
                 if (FILE* f = fopen(path, "wb")) { fwrite(top->frameBuf.colorBuf, 1, 240 * 400 * 4, f); fclose(f); }
@@ -978,6 +983,7 @@ int main() {
         // SELECT (alone) writes a snapshot log for bug reports: every live object, player and camera,
         // and the variables of every player-family instance (player, kill objects, scripted stand-ins).
         const bool snapshot = !dev.fakeInput && (hidKeysDown() & KEY_SELECT) && !(hidKeysHeld() & KEY_START);
+        if (snapshot) gSnapFrame = (unsigned)frame;
         if (snapshot || frame == 60 || (frame % 150 == 0 && frame <= 1500) ||
             std::find(dev.logAt.begin(), dev.logAt.end(), frame) != dev.logAt.end()) {
             gm::writeMissingLog("sdmc:/3ds/hm3ds/missing.log");
@@ -1010,6 +1016,8 @@ int main() {
                 if (gm::gridCheck)
                     fprintf(f, "grid check: %d mismatches\n%s", gm::gridMismatches, gm::gridMismatchInfo.c_str());
                 fprintf(f, "gpu cmdbuf %.0f%% last frame, %.0f%% peak\n", gCmdUse * 100, gCmdMax * 100);
+                fprintf(f, "linear free %.1f MiB, gore buffer alloc failures %d\n", linearSpaceFree() / 1048576.0,
+                        renderer.allocFails);
                 fprintf(f, "worst logic frame since last log: %.1f ms at frame %lu\n", gLogicMax, gLogicMaxFrame);
                 gLogicMax = 0;
                 fprintf(f, "verts last frame %d, dropped %d, cmds %d\n", renderer.lastUsed(), renderer.lastDropped(),

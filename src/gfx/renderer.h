@@ -183,6 +183,7 @@ public:
     // cachedRecordings: surface recordings (gore) drawn from their own persistent buffer
     //   (off: copied into the per-frame vertex buffer every frame, the original path).
     bool rebaseDraws = false, cachedRecordings = true;
+    int allocFails = 0;  // recording GPU buffers that could not be allocated (diagnostics)
 private:
     Vertex* buffers_[2] = {nullptr, nullptr};
     void retire(void* p);

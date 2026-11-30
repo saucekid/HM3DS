@@ -153,6 +153,7 @@ void Hud::plain(gfx::Renderer& r, const char* s, float x, float y, float scale, 
 }
 
 void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    boxRects_.clear();  // filled again by drawStrip when the top bar is drawn
     Mode m = mode();
     frame_ = frame;
     if (m == Paused && objPuzzle_ >= 0 && first(objPuzzle_)) {
@@ -276,6 +277,7 @@ float Hud::drawCounter(gfx::Renderer& r, u32 frame, const std::string& s, bool r
     const float off = (1.f - std::clamp(slide, 0.f, 1.f)) * boxW * (right ? 1.f : -1.f);
     const float x0 = (right ? 320 - boxW : 0) + off, x1 = (right ? 320 : boxW) + off;
     r.rect(x0, y0, x1, y1, kBlack);
+    boxRects_.push_back({x0, y0, x1, y1});
     // The same dir as the game's points/ammo counters (objEffector's), so both screens cycle together.
     double d = frame;
     if (gm::Inst* fx = first(objEffector_)) d = gm::getv(fx, V_dir).num();
@@ -299,6 +301,7 @@ float Hud::drawCounter(gfx::Renderer& r, u32 frame, const std::string& s, bool r
 }
 
 void Hud::drawStrip(gfx::Renderer& r, u32 frame) {
+    boxRects_.clear();
     char buf[48];
     gm::Inst* pl = first(objPlayer_);
     std::string wn = pl ? weaponName(*bank_, pl->sprite_index) : "";
@@ -337,14 +340,17 @@ void Hud::drawStrip(gfx::Renderer& r, u32 frame) {
         const int font = fntBig_ >= 0 ? fntBig_ : uiFont();
         float tw, th;
         fonts_->measure(font, buf, tw, th);
-        const float ts = 1.35f, textW = tw * ts, barW = 104, barH = 9;
+        const float ts = 1.15f, textW = tw * ts, barW = 104, barH = 9;
         const float boxW = 8 + barW + 10 + textW + 10, y0 = 4, y1 = kStripH - 2;
         // ease-out slide from past the right edge
         const float e = 1.f - (1.f - comboSlide_) * (1.f - comboSlide_);
         const float x0 = 320 - boxW * e;
         const float cy = (y0 + y1) / 2;
         r.rect(x0, y0, x0 + boxW, y1, kBlack);
+        boxRects_.push_back({x0, y0, x0 + boxW, y1});
         const float bx0 = x0 + 8, bx1 = bx0 + barW, by0 = cy - barH / 2, by1 = cy + barH / 2;
+        // a stroke around the bar (a dimmed shade of the combo colour), then the track
+        r.rect(bx0 - 1, by0 - 1, bx1 + 1, by1 + 1, mergeCol(col, kBlack, 0.6));
         r.rect(bx0, by0, bx1, by1, track);
         if (t > 0) r.rect(bx1 - barW * t, by0, bx1, by1, col);
         // The multiplier: two passes like the game's counters (a darker shade, then the colour), each
@@ -406,6 +412,10 @@ void Hud::drawFooter(gfx::Renderer& r, u32 frame) {
 
 void Hud::drawOverlay(gfx::Renderer& r, u32 frame) {
     (void)frame;
+    // The scanline tile darkens, which can't show on the pure black UI boxes: give the boxes the same
+    // CRT striping with faint light lines on every other row (over their text too).
+    for (const auto& b : boxRects_)
+        for (float y = std::floor(b[1]) + 1; y < b[3]; y += 2) r.rect(b[0], y, b[2], y + 1, alpha(kWhite, 0x10));
     if (sprScanlines_ >= 0) {  // the game's scanline tile, light
         const assets::SpriteRec& sl = bank_->sprite(sprScanlines_);
         for (int ty = 0; ty < 240; ty += sl.h)
