@@ -222,7 +222,12 @@ struct SurfaceGpu {
     int w = 0, h = 0, texW = 0, texH = 0;
     C3D_Tex tex{};
     C3D_RenderTarget* target = nullptr;
+    // d3d_set_projection_ortho set while recording (the disco lights draw world positions through
+    // the view's projection, rotation included); applied when the surface is rendered.
+    bool hasProj = false;
+    double px = 0, py = 0, pw = 0, ph = 0, pa = 0;
 };
+int gRecSurface = -1;  // surface being recorded, or -1
 std::vector<SurfaceGpu> gSurfGpu;
 bool bridgeSurfaceRecordable(int object) { return object >= 0 && object < (int)gRecordableObj.size() && gRecordableObj[object]; }
 gfx::Recording& surfaceRec(int i) {
@@ -230,6 +235,7 @@ gfx::Recording& surfaceRec(int i) {
     return gSurfaces[i];
 }
 void bridgeSurfaceRecord(int i, int w, int h, int object) {
+    gRecSurface = i;
     if (i < 0) { gRenderer->stopRecord(); return; }
     gRenderer->startRecord(&surfaceRec(i));
     if (object >= 0 && object < (int)gLightObj.size() && gLightObj[object]) {
@@ -237,6 +243,7 @@ void bridgeSurfaceRecord(int i, int w, int h, int object) {
         g.rtt = true;
         g.w = std::max(1, w);
         g.h = std::max(1, h);
+        g.hasProj = false;  // until the recording sets one
     }
 }
 void bridgeSurfaceClear(int i, uint32_t bgr, double a) {
@@ -268,6 +275,16 @@ void renderSurfaceTargets() {
         C3D_FrameDrawOn(g.target);
         C3D_Mtx m;
         Mtx_Ortho(&m, 0.f, g.texW * 2.f, g.texH * 2.f, 0.f, 0.f, 1.f, true);  // surface coords at half res, y down
+        if (g.hasProj && g.pw > 0 && g.ph > 0) {  // world -> surface pixels, exactly as the camera maps world -> screen
+            C3D_Mtx v, out;
+            Mtx_Identity(&v);
+            Mtx_Translate(&v, g.w * 0.5f, g.h * 0.5f, 0.f, true);
+            Mtx_RotateZ(&v, (float)(g.pa * M_PI / 180.0), true);
+            Mtx_Scale(&v, (float)(g.w / g.pw), (float)(g.h / g.ph), 1.f);
+            Mtx_Translate(&v, (float)-(g.px + g.pw * 0.5), (float)-(g.py + g.ph * 0.5), 0.f, true);
+            Mtx_Multiply(&out, &m, &v);
+            m = out;
+        }
         gRenderer->begin(m);
         // Colour only: the subtract blend would also zero the map's alpha wherever a light is drawn,
         // and the renderer's alpha test would then discard those pixels when the map is laid over
@@ -354,6 +371,13 @@ void bridgeTextSize(int font, const std::string& text, double& w, double& h) {
 void bridgeSetFog(bool on, uint32_t bgr) { gRenderer->setFlat(on, gfx::gmColor(bgr, 1.f)); }
 
 void bridgeSetProjection(double x, double y, double w, double h, double angle) {
+    // While a lighting surface records, the projection belongs to that surface, not the screen.
+    if (gRecSurface >= 0 && gRecSurface < (int)gSurfGpu.size() && gSurfGpu[gRecSurface].rtt) {
+        SurfaceGpu& g = gSurfGpu[gRecSurface];
+        g.hasProj = true;
+        g.px = x; g.py = y; g.pw = w; g.ph = h; g.pa = angle;
+        return;
+    }
     if (!gCam || w <= 0 || h <= 0) return;
     gfx::Camera c = *gCam;
     c.cx = (float)(x + w / 2);
@@ -375,6 +399,65 @@ void bridgeSetProjection(double x, double y, double w, double h, double angle) {
     C3D_Mtx m;
     c.matrixScaled(m, sx, sy);
     gRenderer->setMatrixHud(m);  // game HUD projection: floats in front of the screen in 3D
+}
+
+// ---- Dance floor (objDanceFloor): one native pass for the whole floor --------------------------
+// Each tile's draw event draws its tile and frame, then switches to additive blending for its light
+// and back: with ~150 tiles that is ~300 blend switches and ~450 GPU batches a frame. The tiles never
+// overlap, so drawing every tile and frame first, then every light additively, looks the same. This
+// does exactly the tiles' own per-frame work (light animation state, colours, the same random calls in
+// the same order) with 2 blend switches. Used for the first tile in the draw order; the rest skip.
+int gDanceObj = -1, gDanceFrameSpr = -1, gDanceLight[4] = {-1, -1, -1, -1};
+unsigned gDrawPass = 0, gDanceDrawnPass = ~0u;
+
+static uint32_t mergeBGR(uint32_t a, uint32_t b, double t) {  // GM merge_color
+    uint32_t out = 0;
+    for (int sh = 0; sh < 24; sh += 8) {
+        double v = ((a >> sh) & 0xFF) * (1 - t) + ((b >> sh) & 0xFF) * t;
+        out |= (uint32_t)std::lround(std::clamp(v, 0.0, 255.0)) << sh;
+    }
+    return out;
+}
+
+void bridgeSetBlend(int mode, int src, int dst);
+
+static void drawDanceFloors() {
+    static std::vector<std::pair<gm::Inst*, std::pair<int, uint32_t>>> lights;
+    lights.clear();
+    const double rad = M_PI / 180.0;
+    for (gm::Inst* i : gm::instancesOf(gDanceObj)) {
+        if (!i->alive || !i->visible) continue;
+        double index = gm::getv(i, V_index).num();
+        int k = (int)std::floor(index * 0.5);
+        if (k >= 0 && k < 4) gm::setv(i, V_light, gm::Value((double)gDanceLight[k]));
+        int light = gm::getv(i, V_light).inum();
+        gm::setv(i, V_index, gm::Value(index < 3.5 ? index + 0.5 : 0.0));
+        double sdir = gm::getv(i, V_sdir).num();
+        uint32_t blend = (uint32_t)i->image_blend;
+        bridgeDrawSprite(i->sprite_index, i->image_index, i->x, i->y, i->image_xscale, i->image_yscale, i->image_angle,
+                         blend, i->image_alpha);
+        bridgeDrawSprite(gDanceFrameSpr, i->image_index, i->x, i->y, i->image_xscale, i->image_yscale, i->image_angle,
+                         mergeBGR(blend, 0xFFFFFF, 0.5 + 0.5 * std::cos(sdir * 12 * rad)), i->image_alpha);
+        double r1 = gm::randomReal(0.25), r2 = gm::randomReal(1.0);
+        uint32_t warm = mergeBGR(0x00FFFF, 0x0000FF, 0.25 + r1);  // c_yellow -> c_red
+        uint32_t c = mergeBGR(0, mergeBGR(blend, warm, r2), 0.5 + 0.5 * std::cos(sdir * 30 * rad));
+        lights.push_back({i, {light, c}});
+    }
+    bridgeSetBlend(1, 0, 0);  // bm_add
+    for (const auto& l : lights) {
+        gm::Inst* i = l.first;
+        bridgeDrawSprite(l.second.first, i->image_index, i->x, i->y, i->image_xscale, i->image_yscale, i->image_angle,
+                         l.second.second, i->image_alpha);
+    }
+    bridgeSetBlend(0, 0, 0);
+}
+
+static void drawInstance(gm::Inst* i) {
+    if (gDanceObj >= 0 && i->object == gDanceObj) {
+        if (gDanceDrawnPass != gDrawPass) { gDanceDrawnPass = gDrawPass; drawDanceFloors(); }
+        return;
+    }
+    gm::runDrawEvent(i);
 }
 
 void bridgeSetBlend(int mode, int src, int dst) {
@@ -449,6 +532,33 @@ void bridgeInput(const input::Input& in, const input::Raw& raw, const gfx::Camer
     s.displayMouseX = s.displayW * 0.5 + in.cursorX * s.displayW / cam.viewW;
     s.displayMouseY = s.displayH * 0.5 + in.cursorY * s.displayH / cam.viewH;
 
+    // AIM ASSIST: MAGNET. The aim point is pulled toward the nearest live enemy close to it (within
+    // 30 view px), 60% of the way: the cursor sticks to targets you are already aiming near.
+    static int magnetObjs[3] = {-2, -2, -2};
+    if (magnetObjs[0] == -2) {
+        magnetObjs[0] = gNames->find("objects", "objEnemy");
+        magnetObjs[1] = gNames->find("objects", "objMiscEnemy");
+        magnetObjs[2] = gNames->find("objects", "objBoss");
+    }
+    if (in.settings.aimAssist == 2 && gm::viewsEnabled) {
+        const gm::View& v = gm::views[0];
+        double cx = v.x + s.displayMouseX / s.displayW * v.w, cy = v.y + s.displayMouseY / s.displayH * v.h;
+        double best = 30.0, tx = cx, ty = cy;
+        for (int o : magnetObjs) {
+            if (o < 0) continue;
+            for (gm::Inst* e : gm::instancesOf(o)) {
+                double d = std::hypot(e->x - cx, e->y - cy);
+                if (e->alive && d < best) { best = d; tx = e->x; ty = e->y; }
+            }
+        }
+        if (best < 30.0) {
+            cx += (tx - cx) * 0.6;
+            cy += (ty - cy) * 0.6;
+            s.displayMouseX = (cx - v.x) / v.w * s.displayW;
+            s.displayMouseY = (cy - v.y) / v.h * s.displayH;
+        }
+    }
+
     // The biker's interrogation (objFinalDialogue / objFinalDialogue2) picks one of two questions by
     // where the mouse pointer hovers. Here the D-pad / Circle Pad chooses the line instead (up = the
     // first, down = the second) and the pointer is put on it, so the game's own hover highlight and
@@ -480,7 +590,9 @@ void bridgeInput(const input::Input& in, const input::Raw& raw, const gfx::Camer
         if (raw.touching) { lastTx = raw.touchX / 320.0; lastTy = raw.touchY / 240.0; }
         s.displayMouseX = s.displayW * lastTx;
         s.displayMouseY = s.displayH * lastTy;
-        s.mouse[1] = raw.touching;
+        s.mouse[1] = raw.touching && !ta.escape;
+        // Leave the puzzle: B, START (already Escape) or the BACK box on the touch screen.
+        if (in.held(input::PickUp) || ta.escape) s.key[27] = true;
     }
 }
 
@@ -629,6 +741,13 @@ int main() {
     ui::Hud hud;
     bool hudOk = ok && hud.init(names, bank, fonts);
     devtools::init(names);
+    gDanceObj = names.find("objects", "objDanceFloor");
+    gDanceFrameSpr = bank.find("sprDanceFloorFrame");
+    for (int k = 0; k < 4; ++k) {
+        char nm[32];
+        snprintf(nm, sizeof nm, "sprDanceFloorLight%d", k);
+        gDanceLight[k] = bank.find(nm);
+    }
     if (dev.grid == 0) gm::gridEnabled = false;
     gm::gridCheck = dev.gridCheck != 0;
     C3D_Mtx bottomMvp;  // 320x240 bottom screen, pixel coordinates
@@ -810,13 +929,14 @@ int main() {
                 renderer.quad4(p, c);
                 renderer.setMatrix(mvp);
             }
+            ++gDrawPass;  // one top-screen draw pass (the dance floor batches once per pass)
             gm::runPreDrawEvents(order);
             if (gView->hasBackgrounds()) gView->drawBackgrounds(renderer, gRoomSteps, false);  // e.g. the ending's road
             if (stereo)
-                gView->drawMergedDepth(renderer, order, [](gm::Inst* i) { gm::runDrawEvent(i); },
+                gView->drawMergedDepth(renderer, order, [](gm::Inst* i) { drawInstance(i); },
                                      [&](double d) { renderer.setParallax(parallaxForDepth(d)); });
             else
-                gView->drawMerged(renderer, order, [](gm::Inst* i) { gm::runDrawEvent(i); });
+                gView->drawMerged(renderer, order, [](gm::Inst* i) { drawInstance(i); });
             if (gView->hasBackgrounds()) gView->drawBackgrounds(renderer, gRoomSteps, true);
             gm::drawCull.on = false;
             // Draw GUI layer (full-screen effects), fitted exactly to the top screen like GM's window.
@@ -980,11 +1100,10 @@ int main() {
         if (frame == 120) { gm::prof.enabled = dev.profile; gm::profileReset(); }
         if (frame == 420) gm::profileWrite("sdmc:/3ds/hm3ds/profile.log", logicAvg, drawAvg);
 
-        // SELECT (alone) writes a snapshot log for bug reports: every live object, player and camera,
-        // and the variables of every player-family instance (player, kill objects, scripted stand-ins).
-        const bool snapshot = !dev.fakeInput && (hidKeysDown() & KEY_SELECT) && !(hidKeysHeld() & KEY_START);
-        if (snapshot) gSnapFrame = (unsigned)frame;
-        if (snapshot || frame == 60 || (frame % 150 == 0 && frame <= 1500) ||
+        // Run logs are a dev tool: only with a dev.ini (each SD write costs ~40 ms, a visible hitch).
+        // The SELECT snapshot is gone from release builds; dev.ini log=<frame> takes its place.
+        const bool snapshot = false;
+        if ((dev.loaded && (frame == 60 || (frame % 150 == 0 && frame <= 1500))) ||
             std::find(dev.logAt.begin(), dev.logAt.end(), frame) != dev.logAt.end()) {
             gm::writeMissingLog("sdmc:/3ds/hm3ds/missing.log");
             char path[64];

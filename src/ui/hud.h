@@ -36,6 +36,7 @@ struct TouchActions {
     bool cutscene = false;        // dialogue or story scene: A also clicks (advances text, interacts)
     bool menuBack = false;        // menu room, not the title's top level: B also sends Escape (back)
     bool exitGame = false;        // unused (the pause button now returns to the main menu)
+    bool escape = false;          // touch BACK on the puzzle screen -> Escape (the puzzle's own exit)
 };
 
 class Hud {
@@ -63,9 +64,16 @@ private:
     void text(gfx::Renderer& r, int font, float x, float y, const char* s, float scale, u32 color,
               int halign = 0, float angle = 0);
     void drawBackground(gfx::Renderer& r, u32 frame);
+    void drawScreen(gfx::Renderer& r, u32 frame, const input::Input& in);
     void drawStrip(gfx::Renderer& r, u32 frame);
     // Returns the box width. tint != 0 replaces the cycling colours (shadow pass = darker tint).
     float drawCounter(gfx::Renderer& r, u32 frame, const std::string& s, bool right, float slide = 1.f, u32 tint = 0);
+    // The game's pause-menu item look (fntMenu): selected = stacked fuchsia->white layers sweeping,
+    // otherwise an aqua/white shimmer pair. halign 0 left, 1 centre.
+    void menuText(gfx::Renderer& r, u32 frame, const char* s, float x, float y, float scale, bool selected, int halign = 0);
+    // A counter-style value box: black box, text in the counters' two cycling colours.
+    void valueBox(gfx::Renderer& r, u32 frame, const char* s, float x0, float y0, float x1, float y1, float scale);
+    void scanBoxes(gfx::Renderer& r);  // faint light scanlines over this frame's black UI boxes
     void drawPad(gfx::Renderer& r, u32 frame, const input::Input& in, bool dim);
     void drawMaskHint(gfx::Renderer& r, u32 frame, const input::Input& in);
     void drawRestart(gfx::Renderer& r, u32 frame, const input::Input& in);
@@ -89,6 +97,8 @@ private:
     std::string slideName_;  // weapon box: name shown and how far it has slid in (0..1)
     float slide_ = 0;
     int objFx_ = -1;         // objEffector instance object (dialogue bars: its blackx)
+    bool wasPaused_ = false;   // pause close curtain: last frame was paused, and progress (1 -> 0)
+    float pauseCloseT_ = 0;
     int comboShown_ = 0;     // combo meter: count shown, slide (0..1), kill pop (1 -> 0)
     float comboSlide_ = 0, comboPop_ = 0;
     // The game's own sprites used here (from the user's extracted copy)

@@ -23,6 +23,7 @@ constexpr u32 kSkyTop = rgba(0x10, 0x02, 0x24), kSkyBottom = rgba(0x3C, 0x04, 0x
 // Geometry (320x240).
 constexpr float kStripH = 30, kFootY = 222;
 constexpr float kPadX = 160, kPadY = 126, kPadR = 86;
+constexpr float kPuzzleBackX0 = 0, kPuzzleBackY0 = 206, kPuzzleBackX1 = 78, kPuzzleBackY1 = 232;  // puzzle BACK box
 constexpr float kBtnX0 = 40, kBtnY0 = 66, kBtnX1 = 280, kBtnY1 = 188;
 
 u32 alpha(u32 c, u8 a) { return (c & 0x00FFFFFF) | ((u32)a << 24); }
@@ -153,21 +154,35 @@ void Hud::plain(gfx::Renderer& r, const char* s, float x, float y, float scale, 
 }
 
 void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
+    Mode m = mode();
+    if (wasPaused_ && m != Paused) pauseCloseT_ = 1.f;  // the pause just closed: start the curtain
+    wasPaused_ = m == Paused;
+    drawScreen(r, frame, in);
+    // Closing the pause: the black panel slides down off this screen (ease-out, ~12 frames) with the
+    // panel's fuchsia rule on its top edge, uncovering whatever comes next as the game resumes above.
+    if (pauseCloseT_ > 0.f && m != Paused) {
+        float t = 1.f - pauseCloseT_, e = 1.f - (1.f - t) * (1.f - t);
+        float top = 240.f * e;
+        r.rect(0, top, 320, 240, kBlack);
+        r.rect(0, top, 320, top + 1, alpha(kFuchsia, 0x90));
+        pauseCloseT_ = std::max(0.f, pauseCloseT_ - 1.f / 12.f);
+    }
+}
+
+void Hud::drawScreen(gfx::Renderer& r, u32 frame, const input::Input& in) {
     boxRects_.clear();  // filled again by drawStrip when the top bar is drawn
     Mode m = mode();
     frame_ = frame;
     if (m == Paused && objPuzzle_ >= 0 && first(objPuzzle_)) {
-        // Letter puzzle: this screen is the puzzle's touchpad, laid out as a scaled mirror of the
-        // puzzle above (its 480x270 screen -> 320x240), so a letter is touched where it is drawn.
+        // Letter puzzle: this screen is the puzzle's touchpad, a scaled mirror of the puzzle above
+        // (its 480x270 screen -> 320x240) so a letter is touched where it is drawn, in the pause
+        // menu's look: black bands, the title as the selected pause item, a counter-style BACK box.
         const float sx = 320.f / 480.f, sy = 240.f / 270.f;
         const float band = 44.f * sy;
-        r.rect(0, 0, 320, 240, rgba(0x08, 0x02, 0x10));
+        r.rect(0, 0, 320, 240, rgba(0x06, 0x01, 0x0C));
         r.rect(0, 0, 320, band, kBlack);
         r.rect(0, 240 - band, 320, 240, kBlack);
-        r.rect(0, band, 320, band + 1, alpha(kFuchsia, 0x60));
-        r.rect(0, 240 - band - 1, 320, 240 - band, alpha(kFuchsia, 0x60));
-        plain(r, "PUZZLE", 160, 12, 0.7f, rgba(0xF2, 0xF2, 0xF2), 1);
-        plain(r, "TOUCH A LETTER AND DRAG IT TO ITS SLOT", 160, 240 - band + 14, 0.45f, rgba(0xB4, 0xB4, 0xBC), 1);
+        menuText(r, frame, "PUZZLE", 160, 9, 1.0f, true, 1);
         for (int o : {objLetterSocket_, objLetterDone_, objLetter_}) {  // sockets, placed, loose (on top)
             if (o < 0) continue;
             for (gm::Inst* i : gm::instancesOf(o)) {
@@ -176,10 +191,13 @@ void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
                             (float)i->image_xscale * sx, (float)i->image_yscale * sy, (float)i->image_angle, 0xFFFFFFFF);
             }
         }
+        // BACK (touch, or B / START): the puzzle's own exit
+        valueBox(r, frame, "\x1b\x02 BACK", kPuzzleBackX0, kPuzzleBackY0, kPuzzleBackX1, kPuzzleBackY1, 0.6f);
         if (touchHeld_) {
-            r.rect(lastTouchX_ - 10, lastTouchY_, lastTouchX_ + 10, lastTouchY_ + 1, alpha(kAqua, 0xB0));
-            r.rect(lastTouchX_, lastTouchY_ - 10, lastTouchX_ + 1, lastTouchY_ + 10, alpha(kAqua, 0xB0));
+            r.rect(lastTouchX_ - 9, lastTouchY_, lastTouchX_ + 10, lastTouchY_ + 1, alpha(kFuchsia, 0xC0));
+            r.rect(lastTouchX_, lastTouchY_ - 9, lastTouchX_ + 1, lastTouchY_ + 10, alpha(kFuchsia, 0xC0));
         }
+        drawOverlay(r, frame);
         return;
     }
     if (m == Paused) {  // plain black like the game's pause screen above, so both read as one
@@ -300,6 +318,42 @@ float Hud::drawCounter(gfx::Renderer& r, u32 frame, const std::string& s, bool r
     return boxW;
 }
 
+void Hud::menuText(gfx::Renderer& r, u32 frame, const char* s, float x, float y, float scale, bool selected,
+                   int halign) {
+    const int font = fntMenu_ >= 0 ? fntMenu_ : uiFont();
+    const double dir = frame * 2.0, rad = M_PI / 180.0;
+    if (selected) {  // objPause: repeat (6 + lengthdir_x(5, dir*2)) copies, fuchsia -> white, stepping right
+        int reps = std::max(1, (int)(6 + 5 * std::cos(dir * 2 * rad)));
+        for (int ii = 0; ii < reps; ++ii)
+            fonts_->draw(r, *bank_, font, x + ii * 0.5f, y, s, scale, scale, 0,
+                         mergeCol(kFuchsia, kWhite, ii * 0.085), halign, 0);
+        return;
+    }
+    double amount = 0.5 + 0.5 * std::cos(dir * 2 * rad);  // the unselected items' aqua/white shimmer
+    fonts_->draw(r, *bank_, font, x + 1, y + 1, s, scale, scale, 0, mergeCol(kWhite, kAqua, amount), halign, 0);
+    fonts_->draw(r, *bank_, font, x, y, s, scale, scale, 0, mergeCol(kWhite, kAqua, 1 - amount), halign, 0);
+}
+
+void Hud::valueBox(gfx::Renderer& r, u32 frame, const char* s, float x0, float y0, float x1, float y1, float scale) {
+    r.rect(x0, y0, x1, y1, kBlack);
+    boxRects_.push_back({x0, y0, x1, y1});
+    const double d = frame, rad = M_PI / 180.0;  // the points/ammo counters' two colours
+    const u32 c2 = mergeCol(mergeCol(kAqua, kFuchsia, 0.5 + 0.5 * std::cos(d * 2.32 * rad)), kWhite,
+                            0.5 + 0.5 * std::cos(d * 3 * rad));
+    const u32 c1 = mergeCol(rgba(0x80, 0, 0), mergeCol(kAqua, kFuchsia, 0.5 - 0.5 * std::cos(d * 2.32 * rad)),
+                            0.75 + 0.25 * std::cos(d * 3 * rad));
+    float tw, th;
+    fonts_->measure(uiFont(), s, tw, th);
+    float cx = (x0 + x1) / 2, ty = (y0 + y1) / 2 - th * scale / 2;
+    fonts_->draw(r, *bank_, uiFont(), cx + 1, ty + 1, s, scale, scale, 0, c1, 1, 0);
+    fonts_->draw(r, *bank_, uiFont(), cx, ty, s, scale, scale, 0, c2, 1, 0);
+}
+
+void Hud::scanBoxes(gfx::Renderer& r) {
+    for (const auto& b : boxRects_)
+        for (float y = std::floor(b[1]) + 1; y < b[3]; y += 2) r.rect(b[0], y, b[2], y + 1, alpha(kWhite, 0x10));
+}
+
 void Hud::drawStrip(gfx::Renderer& r, u32 frame) {
     boxRects_.clear();
     char buf[48];
@@ -414,8 +468,7 @@ void Hud::drawOverlay(gfx::Renderer& r, u32 frame) {
     (void)frame;
     // The scanline tile darkens, which can't show on the pure black UI boxes: give the boxes the same
     // CRT striping with faint light lines on every other row (over their text too).
-    for (const auto& b : boxRects_)
-        for (float y = std::floor(b[1]) + 1; y < b[3]; y += 2) r.rect(b[0], y, b[2], y + 1, alpha(kWhite, 0x10));
+    scanBoxes(r);
     if (sprScanlines_ >= 0) {  // the game's scanline tile, light
         const assets::SpriteRec& sl = bank_->sprite(sprScanlines_);
         for (int ty = 0; ty < 240; ty += sl.h)
@@ -512,7 +565,7 @@ void Hud::changeSetting(int row, int dir, input::Input& in) {
     switch (row) {
         case 0: s.scale = (s.scale + dir + 3) % 3; break;
         case 1: s.smoothing = (s.smoothing + dir + 3) % 3; break;
-        case 2: s.assist = 1 - s.assist; break;
+        case 2: s.assist = (s.assist + dir + 3) % 3; break;  // OFF / LOCK-ON / MAGNET
         case 3: s.followMove = !s.followMove; break;
         case 4: s.deadzonePct = std::clamp(s.deadzonePct + dir * 5, 5, 45); break;
         case 5: s.volumePct = std::clamp(s.volumePct + dir * 10, 0, 100); break;
@@ -523,7 +576,8 @@ void Hud::changeSetting(int row, int dir, input::Input& in) {
 
 void Hud::pauseTouch(int x, int y, input::Input& in) {
     if (y < kTabH) {
-        tab_ = x < 100 ? 0 : x < 196 ? 1 : 2;
+        bool dev = settings_ && settings_->devUnlocked;
+        tab_ = dev ? (x < 100 ? 0 : x < 196 ? 1 : 2) : (x < 160 ? 0 : 1);
         listen_ = -1;
         return;
     }
@@ -622,10 +676,19 @@ TouchActions Hud::handleTouch(input::Raw& raw, input::Input& in) {
         commit(in);
     }
     if (swallow_ && !keys) swallow_ = false;
+    // Hidden DEV tab: hold L + R and press SELECT on the pause screen to show or hide it.
+    if (m == Paused && settings_ && listen_ < 0 && (newKeys & KEY_SELECT) && (keys & KEY_L) && (keys & KEY_R)) {
+        settings_->devUnlocked = !settings_->devUnlocked;
+        tab_ = settings_->devUnlocked ? 2 : 0;
+        commit(in);
+    }
     if (listen_ >= 0 || swallow_) raw.keys = 0;  // remap keys never reach the game
 
     const bool puzzle = objPuzzle_ >= 0 && first(objPuzzle_);  // the touch screen is the puzzle's mouse
     if (m == Paused && down && !puzzle) pauseTouch(raw.touchX, raw.touchY, in);
+    if (m == Paused && puzzle && raw.touching && raw.touchX >= kPuzzleBackX0 && raw.touchX < kPuzzleBackX1 &&
+        raw.touchY >= kPuzzleBackY0 && raw.touchY < kPuzzleBackY1)
+        out.escape = true;
     // Seamless resume: once the game's pause object switches to resuming (on = 0, not quitting),
     // skip its ~20-frame fade-out of the tinted freeze-frame so play returns within two frames.
     if (m == Paused) {
@@ -673,90 +736,97 @@ TouchActions Hud::handleTouch(input::Raw& raw, input::Input& in) {
     return out;
 }
 
-// Calm options screen: plain text (no shadows), grey labels, white values, thin dividers, one teal
-// accent for the active tab, an outlined button.
+// Options panel in the game's UI language: tabs drawn like the pause menu's items (the active one as
+// the selected item), setting values in counter-style black boxes with the counters' cycling colours,
+// aqua arrows, a fuchsia marker for a touched row, button icons for the controls, scanlines over all.
+namespace {
+std::string maskIcons(u32 m) {  // the bound buttons as inline icons (tools/make_buttons.py codes)
+    static const struct { u32 mask; char code; } kIcons[] = {
+        {KEY_A, 1}, {KEY_B, 2}, {KEY_X, 3}, {KEY_Y, 4}, {KEY_L, 5}, {KEY_R, 6}, {KEY_ZL, 7}, {KEY_ZR, 8},
+        {KEY_START, 9}, {KEY_SELECT, 10}, {KEY_DUP, 11}, {KEY_DDOWN, 12}, {KEY_DLEFT, 13}, {KEY_DRIGHT, 14}};
+    std::string out;
+    for (const auto& k : kIcons)
+        if (m & k.mask) { if (!out.empty()) out += "  "; out += std::string(1, (char)27) + k.code; }
+    return out.empty() ? "-" : out;
+}
+}  // namespace
+
 void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
-    const u32 label = rgba(0xB4, 0xB4, 0xBC), value = rgba(0xF2, 0xF2, 0xF2), faint = rgba(0x70, 0x70, 0x78);
-    const u32 rule = alpha(kWhite, 0x1C), accent = rgba(0x40, 0xC8, 0xC8);
-    const float ts = 0.62f, rs = 0.62f;
-    // tabs, left aligned; the active one in white with a thin underline
+    const u32 label = rgba(0xE6, 0xE6, 0xEE), faint = rgba(0x80, 0x78, 0x90), arrow = alpha(kAqua, 0xC0);
+    const float rs = 0.6f;
     const char* tabs[3] = {"SETTINGS", "CONTROLS", "DEV"};
-    const float tabX[3] = {14, 110, 206};
-    for (int t = 0; t < 3; ++t) {
-        bool on = tab_ == t;
-        plain(r, tabs[t], tabX[t], 9, ts, on ? value : faint);
-        if (on) {
-            float tw, th;
-            fonts_->measure(uiFont(), tabs[t], tw, th);
-            r.rect(tabX[t], kTabH - 3, tabX[t] + tw * ts, kTabH - 2, accent);
-        }
-    }
-    r.rect(14, kTabH, 306, kTabH + 1, rule);
+    const bool devTab = settings_ && settings_->devUnlocked;
+    if (!devTab && tab_ == 2) tab_ = 0;
+    const float tabX3[3] = {56, 162, 268}, tabX2[2] = {84, 236};
+    for (int t = 0; t < (devTab ? 3 : 2); ++t)
+        menuText(r, frame, tabs[t], devTab ? tabX3[t] : tabX2[t], devTab ? 8 : 6, devTab ? 0.52f : 0.68f, tab_ == t, 1);
+    r.rect(8, kTabH, 312, kTabH + 1, alpha(kFuchsia, 0x70));
     bool flash = frame < flashUntil_;
+    auto marker = [&](float y0, float h) { r.rect(4, y0 + 3, 7, y0 + h - 3, kFuchsia); };
+    auto row = [&](int i, const char* name, const char* val, bool arrows) {
+        float y0 = kRowY0 + i * kSetRowH;
+        if (flash && flashRow_ == i) marker(y0, kSetRowH);
+        plain(r, name, 14, y0 + 8, rs, label);
+        if (arrows) {
+            plain(r, "<", kValX + 6, y0 + 8, rs, arrow, 1);
+            plain(r, ">", 306, y0 + 8, rs, arrow, 1);
+        }
+        valueBox(r, frame, val, kValX + 16, y0 + 4, 296, y0 + kSetRowH - 4, rs);
+    };
 
     if (tab_ == 0 && settings_) {
-        const Settings& s = *settings_;
+        const Settings& st = *settings_;
         char dz[16], vol[16];
-        snprintf(dz, sizeof dz, "%d%%", s.deadzonePct);
-        snprintf(vol, sizeof vol, "%d%%", s.volumePct);
+        snprintf(dz, sizeof dz, "%d%%", st.deadzonePct);
+        snprintf(vol, sizeof vol, "%d%%", st.volumePct);
         const char* names[kSetRows] = {"SCREEN", "AIM SMOOTHING", "AIM ASSIST", "AIM FOLLOWS", "DEADZONE", "VOLUME",
                                        "PERF INFO"};
-        const char* vals[kSetRows] = {scaleLabel(s.scale), smoothingLabel(s.smoothing), assistLabel(s.assist),
-                                      s.followMove ? "ON" : "OFF", dz, vol, s.perfInfo ? "ON" : "OFF"};
-        for (int i = 0; i < kSetRows; ++i) {
-            float y0 = kRowY0 + i * kSetRowH;
-            bool hot = flash && flashRow_ == i;
-            if (hot) r.rect(14, y0, 306, y0 + kSetRowH - 1, alpha(kWhite, 0x14));
-            plain(r, names[i], 16, y0 + 8, rs, label);
-            plain(r, "<", kValX + 8, y0 + 8, rs, faint, 1);
-            plain(r, vals[i], kValMid, y0 + 8, rs, value, 1);
-            plain(r, ">", 300, y0 + 8, rs, faint, 1);
-            r.rect(14, y0 + kSetRowH - 1, 306, y0 + kSetRowH, rule);
-        }
+        const char* vals[kSetRows] = {scaleLabel(st.scale), smoothingLabel(st.smoothing), assistLabel(st.assist),
+                                      st.followMove ? "ON" : "OFF", dz, vol, st.perfInfo ? "ON" : "OFF"};
+        for (int i = 0; i < kSetRows; ++i) row(i, names[i], vals[i], true);
     } else if (tab_ == 2) {
-        const devtools::Blockers& b = devtools::blockers();
+        const devtools::Blockers& bl = devtools::blockers();
         const bool queued = devtools::pending();
         const char* names[5] = {"KILL ALL ENEMIES", "GO TO EXIT", "LIVE EXIT LINE", "DRAW OFFSETS", "GORE"};
         const char* vals[5] = {queued ? "ON RESUME" : "TAP", queued ? "ON RESUME" : "TAP",
                                settings_ && settings_->devLine ? "ON" : "OFF",
                                settings_ && settings_->drawBase ? "BASE" : "INDEX",
                                settings_ && !settings_->goreCached ? "PER FRAME" : "CACHED"};
-        for (int i = 0; i < 5; ++i) {
-            float y0 = kRowY0 + i * kSetRowH;
-            if (flash && flashRow_ == i) r.rect(14, y0, 306, y0 + kSetRowH - 1, alpha(kWhite, 0x14));
-            plain(r, names[i], 16, y0 + 8, rs, label);
-            plain(r, vals[i], kValMid, y0 + 8, rs, i < 2 && queued ? accent : value, 1);
-            r.rect(14, y0 + kSetRowH - 1, 306, y0 + kSetRowH, rule);
-        }
-        // What the floor's exit is waiting for, as of the last frame of play.
+        for (int i = 0; i < 5; ++i) row(i, names[i], vals[i], false);
         float y = kRowY0 + 5 * kSetRowH + 3;
-        plain(r, b.valid ? "EXIT IS WAITING FOR" : "NO LEVEL RUNNING", 16, y, 0.5f, faint);
-        if (b.valid) {
+        plain(r, bl.valid ? "EXIT IS WAITING FOR" : "NO LEVEL RUNNING", 14, y, 0.5f, faint);
+        if (bl.valid) {
             char line[3][64];
-            snprintf(line[0], sizeof line[0], "ENEMIES %d   KNOCKED OUT %d   WAITERS ETC %d", b.enemy, b.knocked, b.misc);
-            snprintf(line[1], sizeof line[1], "FAT MEN %d   BOSSES %d   FILES %d   SHOTS %d", b.fatAlive, b.boss + b.bossgun,
-                     b.files, b.ebullet);
-            snprintf(line[2], sizeof line[2], "LEVEL DONE %d   ELEVATORS OPEN %d OF %d", b.done, b.elevatorsOpen, b.elevators);
-            for (int i = 0; i < 3; ++i) plain(r, line[i], 16, y + 12 + i * 12, 0.45f, value);
+            snprintf(line[0], sizeof line[0], "ENEMIES %d   KNOCKED OUT %d   WAITERS ETC %d", bl.enemy, bl.knocked, bl.misc);
+            snprintf(line[1], sizeof line[1], "FAT MEN %d   BOSSES %d   FILES %d   SHOTS %d", bl.fatAlive,
+                     bl.boss + bl.bossgun, bl.files, bl.ebullet);
+            snprintf(line[2], sizeof line[2], "LEVEL DONE %d   ELEVATORS OPEN %d OF %d", bl.done, bl.elevatorsOpen,
+                     bl.elevators);
+            for (int i = 0; i < 3; ++i) plain(r, line[i], 14, y + 12 + i * 12, 0.45f, label);
         }
     } else if (tab_ == 1) {
         for (int idx = 0; idx < 8; ++idx) {
-            int row = idx / 2, col = idx % 2;
-            float x0 = col * 160.f + 14, x1 = col * 160.f + 146, y0 = kRowY0 + row * kCtlRowH;
+            int rw = idx / 2, col = idx % 2;
+            float x0 = col * 160.f + 12, x1 = col * 160.f + 150, y0 = kRowY0 + rw * kCtlRowH;
             bool listening = listen_ == idx, hot = listening || (flash && flashRow_ == idx);
-            if (hot) r.rect(x0 - 2, y0, x1 + 2, y0 + kCtlRowH - 1, alpha(kWhite, listening ? 0x22 : 0x14));
+            if (hot) r.rect(x0 - 8, y0 + 4, x0 - 5, y0 + kCtlRowH - 6, kFuchsia);
             if (idx < kRemapCount) {
-                plain(r, kRemapLabel[idx], x0, y0 + 6, 0.5f, label);
-                bool blink = listening && ((frame / 20) & 1);
-                std::string v = listening ? "PRESS A BUTTON" : maskLabel(in.bindings.mask[kRemap[idx]]);
-                plain(r, v.c_str(), x0, y0 + 20, rs, listening ? (blink ? accent : value) : value);
+                plain(r, kRemapLabel[idx], x0, y0 + 4, 0.5f, faint);
+                if (listening) {
+                    bool blink = (frame / 20) & 1;
+                    plain(r, "PRESS A BUTTON", x0, y0 + 19, rs, blink ? kFuchsia : label);
+                } else {
+                    std::string ic = maskIcons(in.bindings.mask[kRemap[idx]]);
+                    plain(r, ic.c_str(), x0, y0 + 17, 0.85f, label);  // icons size to the line height
+                }
             } else {
-                plain(r, "RESET TO DEFAULTS", x0, y0 + 14, 0.5f, label);
+                valueBox(r, frame, "RESET", x0, y0 + 8, x1 - 40, y0 + kCtlRowH - 8, 0.55f);
             }
-            r.rect(x0, y0 + kCtlRowH - 1, x1, y0 + kCtlRowH, rule);
+            r.rect(x0, y0 + kCtlRowH - 1, x1, y0 + kCtlRowH, alpha(kWhite, 0x14));
         }
         plain(r, "TAP AN ACTION, THEN PRESS ITS BUTTON", 160, kRowY0 + 4 * kCtlRowH + 3, 0.45f, faint, 1);
     }
+    drawOverlay(r, frame);  // scanlines, over the value boxes too
 }
 
 } // namespace ui
