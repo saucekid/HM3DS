@@ -187,7 +187,7 @@ void Hud::drawScreen(gfx::Renderer& r, u32 frame, const input::Input& in) {
             if (o < 0) continue;
             for (gm::Inst* i : gm::instancesOf(o)) {
                 if (i->sprite_index < 0) continue;
-                bank_->emit(r, i->sprite_index, (int)i->image_index, (float)i->x * sx, (float)i->y * sy,
+                bank_->emit(r, i->sprite_index, (int)i->image_index, (float)(i->x - gm::views[0].x) * sx, (float)i->y * sy,
                             (float)i->image_xscale * sx, (float)i->image_yscale * sy, (float)i->image_angle, 0xFFFFFFFF);
             }
         }
@@ -583,13 +583,14 @@ void Hud::pauseTouch(int x, int y, input::Input& in) {
     }
     if (tab_ == 2) {  // DEV: three action rows, then the read-only exit report
         int row = (int)((y - kRowY0) / kSetRowH);
-        if (y < kRowY0 || row > 4) return;
+        if (y < kRowY0 || row > 5) return;
         if (row == 0) devtools::requestKillAll();
         else if (row == 1) devtools::requestGoToExit();
         else if (settings_) {
             if (row == 2) settings_->devLine = !settings_->devLine;
             if (row == 3) settings_->drawBase = !settings_->drawBase;
             if (row == 4) settings_->goreCached = !settings_->goreCached;
+            if (row == 5) settings_->godMode = !settings_->godMode;
             commit(in);
         }
         flashRow_ = row;
@@ -787,13 +788,14 @@ void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
     } else if (tab_ == 2) {
         const devtools::Blockers& bl = devtools::blockers();
         const bool queued = devtools::pending();
-        const char* names[5] = {"KILL ALL ENEMIES", "GO TO EXIT", "LIVE EXIT LINE", "DRAW OFFSETS", "GORE"};
-        const char* vals[5] = {queued ? "ON RESUME" : "TAP", queued ? "ON RESUME" : "TAP",
+        const char* names[6] = {"KILL ALL ENEMIES", "GO TO EXIT", "LIVE EXIT LINE", "DRAW OFFSETS", "GORE", "GOD MODE"};
+        const char* vals[6] = {queued ? "ON RESUME" : "TAP", queued ? "ON RESUME" : "TAP",
                                settings_ && settings_->devLine ? "ON" : "OFF",
                                settings_ && settings_->drawBase ? "BASE" : "INDEX",
-                               settings_ && !settings_->goreCached ? "PER FRAME" : "CACHED"};
-        for (int i = 0; i < 5; ++i) row(i, names[i], vals[i], false);
-        float y = kRowY0 + 5 * kSetRowH + 3;
+                               settings_ && !settings_->goreCached ? "PER FRAME" : "CACHED",
+                               settings_ && settings_->godMode ? "ON" : "OFF"};
+        for (int i = 0; i < 6; ++i) row(i, names[i], vals[i], false);
+        float y = kRowY0 + 6 * kSetRowH + 1;
         plain(r, bl.valid ? "EXIT IS WAITING FOR" : "NO LEVEL RUNNING", 14, y, 0.5f, faint);
         if (bl.valid) {
             char line[3][64];

@@ -159,7 +159,12 @@ struct View {
     int object = -1;
 };
 extern View views[8];
-extern int viewCurrent;  // view_current: which view the draw events are running for
+extern int viewCurrent;
+// Dev god mode: every death creates objPlayerDead (the corpse) and then destroys the player. With
+// godMode on, that corpse is not created and the player destroy that follows in the same frame is
+// skipped, so nothing can kill the player. Object ids are set by main.
+extern bool godMode;
+extern int godCorpseObj, godPlayerObj;  // view_current: which view the draw events are running for
 extern bool viewsEnabled;
 
 // ---- driving the runtime (main.cpp) ----

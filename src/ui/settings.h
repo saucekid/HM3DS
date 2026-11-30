@@ -16,6 +16,7 @@ struct Settings {
     int volumePct = 100;     // master volume, 0..100
     bool perfInfo = false;   // frame-time info bar on the top screen (dev); off by default
     bool devUnlocked = false;  // pause panel DEV tab shown (L + R + SELECT on the pause screen)
+    bool godMode = false;    // DEV tab: the player can't die
     bool devLine = false;
     bool drawBase = false;   // dev A/B: Renderer::rebaseDraws
     bool goreCached = true;  // dev A/B: Renderer::cachedRecordings    // dev: live exit-blocker counts on the top screen (pause panel DEV tab)

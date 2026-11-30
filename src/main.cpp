@@ -532,30 +532,42 @@ void bridgeInput(const input::Input& in, const input::Raw& raw, const gfx::Camer
     s.displayMouseX = s.displayW * 0.5 + in.cursorX * s.displayW / cam.viewW;
     s.displayMouseY = s.displayH * 0.5 + in.cursorY * s.displayH / cam.viewH;
 
-    // AIM ASSIST: MAGNET. The aim point is pulled toward the nearest live enemy close to it (within
-    // 30 view px), 60% of the way: the cursor sticks to targets you are already aiming near.
-    static int magnetObjs[3] = {-2, -2, -2};
+    // AIM ASSIST: MAGNET. Works on the aim's angle, which is what a shot uses: if a live enemy within
+    // 300 px lies within 22 degrees of where you aim, the aim turns 80% of the way onto the closest
+    // one in angle, and the crosshair moves out toward its distance. Aiming clearly away is untouched.
+    static int magnetObjs[3] = {-2, -2, -2}, magnetPlayer = -2;
     if (magnetObjs[0] == -2) {
         magnetObjs[0] = gNames->find("objects", "objEnemy");
         magnetObjs[1] = gNames->find("objects", "objMiscEnemy");
         magnetObjs[2] = gNames->find("objects", "objBoss");
+        magnetPlayer = gNames->find("objects", "objPlayer");
     }
-    if (in.settings.aimAssist == 2 && gm::viewsEnabled) {
+    if (in.settings.aimAssist == 2 && gm::viewsEnabled && magnetPlayer >= 0 && !gm::instancesOf(magnetPlayer).empty()) {
         const gm::View& v = gm::views[0];
-        double cx = v.x + s.displayMouseX / s.displayW * v.w, cy = v.y + s.displayMouseY / s.displayH * v.h;
-        double best = 30.0, tx = cx, ty = cy;
-        for (int o : magnetObjs) {
-            if (o < 0) continue;
-            for (gm::Inst* e : gm::instancesOf(o)) {
-                double d = std::hypot(e->x - cx, e->y - cy);
-                if (e->alive && d < best) { best = d; tx = e->x; ty = e->y; }
+        const gm::Inst* pl = gm::instancesOf(magnetPlayer).front();
+        // The game aims at player + (display mouse - display centre) * view scale (objEffector),
+        // so the aim is an offset from the player.
+        const double kx = v.w / s.displayW, ky = v.h / s.displayH;
+        double ax = (s.displayMouseX - s.displayW * 0.5) * kx, ay = (s.displayMouseY - s.displayH * 0.5) * ky;
+        double alen = std::hypot(ax, ay);
+        if (alen > 4) {
+            const double aimAng = std::atan2(ay, ax), maxDiff = 22.0 * M_PI / 180.0;
+            double bestDiff = maxDiff, bestDist = 0;
+            for (int o : magnetObjs) {
+                if (o < 0) continue;
+                for (gm::Inst* e : gm::instancesOf(o)) {
+                    if (!e->alive) continue;
+                    double ex = e->x - pl->x, ey = e->y - pl->y, d = std::hypot(ex, ey);
+                    if (d < 8 || d > 300) continue;
+                    double diff = std::remainder(std::atan2(ey, ex) - aimAng, 2 * M_PI);
+                    if (std::fabs(diff) < std::fabs(bestDiff)) { bestDiff = diff; bestDist = d; }
+                }
             }
-        }
-        if (best < 30.0) {
-            cx += (tx - cx) * 0.6;
-            cy += (ty - cy) * 0.6;
-            s.displayMouseX = (cx - v.x) / v.w * s.displayW;
-            s.displayMouseY = (cy - v.y) / v.h * s.displayH;
+            if (bestDist > 0) {
+                double ang = aimAng + bestDiff * 0.8, len = alen + (bestDist - alen) * 0.5;
+                s.displayMouseX = s.displayW * 0.5 + std::cos(ang) * len / kx;
+                s.displayMouseY = s.displayH * 0.5 + std::sin(ang) * len / ky;
+            }
         }
     }
 
@@ -719,6 +731,13 @@ int main() {
             int game = names.find("objects", "objGame");  // rmEnableSteam's persistent controller
             if (game >= 0) gm::bootCreate(game);           // (isUpdated: the pause menu with Restart)
             if (title >= 0) gm::bootCreate(title);   // original global/control initialisation
+            for (const auto& sg : dev.setGlobals)  // dev: preset globals (e.g. highscores for UI checks)
+                for (int vid = 0; vid < kVarCount; ++vid)
+                    if (sg.name == gm_var_names[vid]) {
+                        if (sg.index < 0) gm::setv(gm::G, vid, gm::Value(sg.value));
+                        else gm::setvi(gm::G, vid, gm::Value((double)sg.index), gm::Value::undef(), gm::Value(sg.value));
+                        break;
+                    }
             if (devLevel) {  // what scrLoadLevel sets before level select goes to rmChapter
                 gm::setv(gm::G, V_level, gm::Value((double)names.find("rooms", dev.level.c_str())));
                 gm::setv(gm::G, V_title, gm::Value(std::string("DEV")));
@@ -741,6 +760,8 @@ int main() {
     ui::Hud hud;
     bool hudOk = ok && hud.init(names, bank, fonts);
     devtools::init(names);
+    gm::godCorpseObj = names.find("objects", "objPlayerDead");
+    gm::godPlayerObj = names.find("objects", "objPlayer");
     gDanceObj = names.find("objects", "objDanceFloor");
     gDanceFrameSpr = bank.find("sprDanceFloorFrame");
     for (int k = 0; k < 4; ++k) {
@@ -828,9 +849,20 @@ int main() {
         if (frame < 5 || dev.tracing(frame)) { char b[32]; snprintf(b, sizeof b, "frame %lu step", (unsigned long)frame); bootLog(b); }
         renderer.rebaseDraws = userSettings.drawBase;        // DEV tab hardware A/B switches
         renderer.cachedRecordings = userSettings.goreCached;
+        gm::godMode = userSettings.godMode || dev.godMode;
         if (dev.killAll && frame == dev.killAll) devtools::requestKillAll();
         if (ok) devtools::runPending();  // pause panel DEV actions (once the level is running)
         if (ok) gm::step();
+        // The letter puzzle was laid out for a 400 px wide screen (sockets centred at x 200); the pause
+        // room's view is 480 wide, so it is shifted 40 px while the puzzle is open to centre it.
+        if (ok) {
+            static int puzzleObjId = -2;
+            static bool shifted = false;
+            if (puzzleObjId == -2) puzzleObjId = names.find("objects", "objPuzzle");
+            bool open = puzzleObjId >= 0 && !gm::instancesOf(puzzleObjId).empty();
+            if (open) { gm::views[0].x = -40; shifted = true; }
+            else if (shifted) { gm::views[0].x = 0; shifted = false; }
+        }
         if (ok) { if (gm::currentRoom() != gStepRoom) { gStepRoom = gm::currentRoom(); gRoomSteps = 0; } else ++gRoomSteps; }
         // The pause menu with RESTART: objPause swaps itself for objPauseUpdated when objGame.isUpdated,
         // but objGame (rmEnableSteam's controller) is not always around; do the same swap here.

@@ -51,6 +51,35 @@ def implemented_builtins(runtime_dir):
 # Port readability tweaks applied to the game's source text before transpiling: {object: [(old, new)]}.
 # Each `old` must match exactly; a miss is reported so a changed source can't silently drop a patch.
 SOURCE_PATCHES = {
+    # Leaving the puzzle hands control back to objPause, but the pause menu in use is objPauseUpdated
+    # (objPause swaps itself out), so it stayed in puzzle mode and reopened the puzzle at once.
+    "objPuzzle": [
+        ("objPause.on=1", "with objPause on=1 with objPauseUpdated on=1"),
+        ("objPause.state=0", "with objPause state=0 with objPauseUpdated state=0"),
+        ("objPause.textdir1=0", "with objPause textdir1=0 with objPauseUpdated textdir1=0"),
+        ("objPause.textdir2=0", "with objPause textdir2=0 with objPauseUpdated textdir2=0"),
+    ],
+    # Mask select: the mask's name and description drawn 1.4x for the 3DS screen, description lower.
+    "scrDrawMaskMenu": [
+        ("draw_text(150+32*9-maskx*9", "draw_text_transformed(150+32*9-maskx*9"),
+        (",name[select])", ",name[select],1.4,1.4,0)"),
+        (",string_upper(description[select]))", ",string_upper(description[select]),1.4,1.4,0)"),
+        ("view_hview[0]/2+29", "view_hview[0]/2+38"),
+    ],
+    # Chapter select: fntDate is drawn 1.5x by the port, so the grade's fixed offsets are scaled to
+    # match (they overlapped the high score), and the intro lines below move down with them.
+    "objLevelSelect": [
+        ("y_textGrade  = y_text + 15;", "y_textGrade  = y_text + 23;"),
+        ("x_rankGrade  = 46;", "x_rankGrade  = 69;"),
+        ("y_textIntro  = y_text + 44;", "y_textIntro  = y_text + 42;"),
+        ("y_textIntroOption  = y_text + 44 + 10;", "y_textIntroOption  = y_text + 42 + 15;"),
+        # the chapter's mask icon and secret token move up into the GRADE row, right of the grade
+        # letter (their own row under it no longer fits above the intro lines at this text size)
+        ("x_mask       = (sprite_get_width(sprMaskDropFront)/2) - 2;", "x_mask       = 112;"),
+        ("y_mask       = y_textGrade + 17;", "y_mask       = y_textGrade + 8;"),
+        # the original draws the "no grade" dash at x_text+x_text+..., far off screen
+        ("draw_text(x_text+x_text+x_rankGrade,y_rankGrade,", "draw_text(x_text+x_textGrade+x_rankGrade,y_rankGrade,"),
+    ],
     # Tutorial: the movement line is built from the key variables ("your " + "W"+"A"+"S"+"D" +
     # "-keys and MOUSE."), so the prompt translation never saw WASD. As one literal it does
     # (Circle Pad and C-Stick icons). Script patches are keyed by script name.

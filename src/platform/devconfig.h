@@ -72,6 +72,10 @@ struct DevConfig {
     // level=<room>  dev-only: start that floor through the chapter card (rmChapter), as level select does
     std::string level;
     unsigned killAll = 0;
+    bool godMode = false;
+    // setglobal=<name>:<index>:<value>  sets global.name[index] (index -1 = plain variable) at boot
+    struct SetGlobal { std::string name; int index; double value; };
+    std::vector<SetGlobal> setGlobals;  // godmode=1: the player can't die
     int grid = -1, gridCheck = 0;  // grid=0 turns the collision grid off; gridcheck=1 compares it with full scans  // killall=<frame>: the DEV tab's KILL ALL at that frame
     struct Spawn { unsigned frame; std::string obj; float x, y, dir, speed; bool destroy; };
     std::vector<Spawn> spawns;

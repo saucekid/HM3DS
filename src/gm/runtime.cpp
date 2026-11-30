@@ -23,6 +23,9 @@ Profile prof;
 InputState input;
 View views[8];
 int viewCurrent = 0;
+bool godMode = false;
+int godCorpseObj = -1, godPlayerObj = -1;
+static unsigned long gGodBlockedFrame = ~0ul;
 bool viewsEnabled = false;
 
 namespace {
@@ -637,6 +640,7 @@ static void applyDefaults(Inst* i) {
 
 Inst* instanceCreate(double x, double y, int object) {
     if (object < 0 || object >= W.objectCount) return nullptr;
+    if (godMode && object == godCorpseObj) { gGodBlockedFrame = W.frame; return nullptr; }  // no death
     Inst* i = createRaw(x, y, object);
     applyDefaults(i);
     performEvent(i, i, EvCreate, 0);
@@ -645,6 +649,7 @@ Inst* instanceCreate(double x, double y, int object) {
 
 void instanceDestroy(Inst* i, bool runDestroyEvent) {
     if (!i || !i->alive) return;
+    if (godMode && gGodBlockedFrame == W.frame && godPlayerObj >= 0 && objectIsA(i->object, godPlayerObj)) return;
     if (runDestroyEvent) performEvent(i, i, EvDestroy, 0);
     i->alive = false;
     removeFromLists(i);

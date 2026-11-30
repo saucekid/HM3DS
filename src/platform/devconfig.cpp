@@ -22,6 +22,11 @@ void DevConfig::load(const char* path) {
         if (!strcmp(k, "room")) room = v;
         else if (!strcmp(k, "level")) level = v;
         else if (!strcmp(k, "killall")) killAll = (unsigned)atoi(v);
+        else if (!strcmp(k, "godmode")) godMode = atoi(v) != 0;
+        else if (!strcmp(k, "setglobal")) {
+            char nm[64] = {0}; int ix = -1; double val = 0;
+            if (sscanf(v, "%63[^:]:%d:%lf", nm, &ix, &val) == 3) setGlobals.push_back({nm, ix, val});
+        }
         else if (!strcmp(k, "grid")) grid = atoi(v);
         else if (!strcmp(k, "gridcheck")) gridCheck = atoi(v);
         else if (!strcmp(k, "scale")) scaleMode = !strcmp(v, "crop") ? 0 : !strcmp(v, "fill") ? 1 : !strcmp(v, "fit") ? 2 : -1;
