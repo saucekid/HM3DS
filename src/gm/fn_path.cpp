@@ -19,6 +19,35 @@ struct Grid {
     int w, h;
     std::vector<uint8_t> blocked;
     bool cell(int cx, int cy) const { return cx < 0 || cy < 0 || cx >= w || cy >= h || blocked[cy * w + cx]; }
+    // Connected regions of free cells (4-way; with no corner cutting, diagonal moves never join two
+    // regions), relabelled after the grid changes. A goal in another region fails at once instead
+    // of A* searching every free cell, which alerted enemies did every frame (a hitch on hardware).
+    uint32_t version = 0, labelled = ~0u;
+    std::vector<int> region;
+    void label() {
+        if (labelled == version) return;
+        labelled = version;
+        region.assign((size_t)w * h, -1);
+        std::vector<int> stack;
+        int next = 0;
+        for (int s = 0; s < w * h; ++s) {
+            if (blocked[s] || region[s] >= 0) continue;
+            region[s] = next;
+            stack.push_back(s);
+            while (!stack.empty()) {
+                int c = stack.back();
+                stack.pop_back();
+                int cx = c % w, cy = c / w;
+                const int nb[4][2] = {{cx + 1, cy}, {cx - 1, cy}, {cx, cy + 1}, {cx, cy - 1}};
+                for (const auto& q : nb) {
+                    if (cell(q[0], q[1])) continue;
+                    int n = q[1] * w + q[0];
+                    if (region[n] < 0) { region[n] = next; stack.push_back(n); }
+                }
+            }
+            ++next;
+        }
+    }
 };
 struct PathPt { double x, y, speed; };
 struct Path {
@@ -83,8 +112,16 @@ GMFUNC(mp_grid_destroy) {
     if (grid(A(0))) { delete grids[i]; grids[i] = nullptr; }
     return Value();
 }
-GMFUNC(mp_grid_clear_all) { (void)self; (void)other; if (Grid* g = grid(A(0))) std::fill(g->blocked.begin(), g->blocked.end(), 0); return Value(); }
-static void setCell(Grid* g, int cx, int cy, uint8_t v) { if (g && cx >= 0 && cy >= 0 && cx < g->w && cy < g->h) g->blocked[cy * g->w + cx] = v; }
+GMFUNC(mp_grid_clear_all) {
+    (void)self; (void)other;
+    if (Grid* g = grid(A(0))) { std::fill(g->blocked.begin(), g->blocked.end(), 0); ++g->version; }
+    return Value();
+}
+static void setCell(Grid* g, int cx, int cy, uint8_t v) {
+    if (!g || cx < 0 || cy < 0 || cx >= g->w || cy >= g->h) return;
+    uint8_t& b = g->blocked[cy * g->w + cx];
+    if (b != v) { b = v; ++g->version; }
+}
 GMFUNC(mp_grid_add_cell) { (void)self; (void)other; setCell(grid(A(0)), A(1).inum(), A(2).inum(), 1); return Value(); }
 GMFUNC(mp_grid_clear_cell) { (void)self; (void)other; setCell(grid(A(0)), A(1).inum(), A(2).inum(), 0); return Value(); }
 static void markRect(Grid* g, double l, double t, double r, double b, uint8_t v) {
@@ -133,15 +170,26 @@ GMFUNC(mp_grid_path) {
     int gx = (int)std::floor((xg - g->left) / g->cw), gy = (int)std::floor((yg - g->top) / g->ch);
     if (g->cell(sx, sy) || g->cell(gx, gy)) return Value(0.0);
     int W = g->w, H = g->h, start = sy * W + sx, goal = gy * W + gx;
-    std::vector<float> cost((size_t)W * H, 1e30f);
-    std::vector<int> from((size_t)W * H, -1);
+    g->label();
+    if (g->region[start] != g->region[goal]) return Value(0.0);  // unreachable: no search needed
+    // Scratch reused across calls; a cell's cost/from count only if stamped with this search.
+    static std::vector<float> cost;
+    static std::vector<int> from;
+    static std::vector<uint32_t> stamp;
+    static uint32_t gen = 0;
+    if (cost.size() < (size_t)W * H) { cost.resize((size_t)W * H); from.resize((size_t)W * H); stamp.assign((size_t)W * H, 0); }
+    if (++gen == 0) { std::fill(stamp.begin(), stamp.end(), 0); gen = 1; }
+    auto costOf = [&](int c) { return stamp[c] == gen ? cost[c] : 1e30f; };
+    auto setNode = [&](int c, float v, int f) { stamp[c] = gen; cost[c] = v; from[c] = f; };
     using Node = std::pair<float, int>;
-    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+    static std::vector<Node> heapStore;
+    heapStore.clear();
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open(std::greater<Node>(), std::move(heapStore));
     auto hcost = [&](int c) {
         int dx = std::abs(c % W - gx), dy = std::abs(c / W - gy);
         return diag ? (float)(std::max(dx, dy) + 0.41421356 * std::min(dx, dy)) : (float)(dx + dy);
     };
-    cost[start] = 0;
+    setNode(start, 0, -1);
     open.push({hcost(start), start});
     static const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     bool found = false;
@@ -156,9 +204,9 @@ GMFUNC(mp_grid_path) {
             int nx = cx + dirs[d][0], ny = cy + dirs[d][1];
             if (g->cell(nx, ny)) continue;
             if (d >= 4 && (g->cell(cx + dirs[d][0], cy) || g->cell(cx, cy + dirs[d][1]))) continue;
-            float nc = cost[c] + (d >= 4 ? 1.41421356f : 1.f);
+            float nc = costOf(c) + (d >= 4 ? 1.41421356f : 1.f);
             int n = ny * W + nx;
-            if (nc < cost[n]) { cost[n] = nc; from[n] = c; open.push({nc + hcost(n), n}); }
+            if (nc < costOf(n)) { setNode(n, nc, c); open.push({nc + hcost(n), n}); }
         }
     }
     if (!found) return Value(0.0);

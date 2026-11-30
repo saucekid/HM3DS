@@ -158,6 +158,10 @@ def main():
     for rname, r in rooms.items():
         extra = [i for i in set(inventory.IDENT.findall(r["creation_code"])) if i in objs]
         spr, _ = inventory.closure(r["instances"] + extra, objs, scripts, stub)
+        # Sprites named directly in the room's or its instances' creation code (e.g. the vandalized
+        # car: sprite_index=sprCarThrashed) also need their pages; only objects were counted before,
+        # so those draws were skipped and the car's underside showed above the player.
+        spr |= {i for i in set(inventory.IDENT.findall(r["creation_code"])) if i in sprite_names}
         room_sprites[rname] = spr - core
 
     # Core pages first; then room-only sprites packed room by room so each room's
@@ -314,7 +318,7 @@ def export_world(proj, romfs, out, objs, rooms_inv, report, sprite_index, room_p
         views = [v.attrib for v in root.iter("view")]
         insts = list(root.iter("instance"))
         tiles = list(root.iter("tile"))
-        b = bytearray(struct.pack("<4sHHHHIBBHII", b"HMRM", 2,
+        b = bytearray(struct.pack("<4sHHHHIBBHII", b"HMRM", 3,
                                   int(text(root, "width", "0")), int(text(root, "height", "0")),
                                   int(text(root, "speed", "60")), int(text(root, "colour", "0")) & 0xFFFFFFFF,
                                   1 if text(root, "persistent", "0") != "0" else 0,
@@ -345,6 +349,24 @@ def export_world(proj, romfs, out, objs, rooms_inv, report, sprite_index, room_p
         # v2: room atlas pages this room needs (core pages are always resident).
         pages = room_pages.get(rname, [])
         b += struct.pack(f"<H{len(pages)}H", len(pages), *pages)
+        # v3: background image layers (GM room backgrounds: tiled, scrolling; e.g. the biker
+        # ending's road). Image size from the background's .gmx so the runtime can tile it.
+        layers = []
+        for bgel in root.iter("background"):
+            nm = html.unescape(bgel.get("name", ""))
+            if bgel.get("visible") != "-1" or nm not in bg_id:
+                continue
+            bpath = os.path.join(proj, "background", nm + ".background.gmx")
+            if not os.path.exists(bpath):
+                continue
+            broot = ET.parse(bpath).getroot()
+            layers.append(struct.pack("<HBBBBBBiiffHH", bg_id[nm], 1, 1 if bgel.get("foreground") == "-1" else 0,
+                                      1 if bgel.get("htiled") == "-1" else 0, 1 if bgel.get("vtiled") == "-1" else 0,
+                                      1 if bgel.get("stretch") == "-1" else 0, 0,
+                                      int(bgel.get("x", "0")), int(bgel.get("y", "0")),
+                                      float(bgel.get("hspeed", "0")), float(bgel.get("vspeed", "0")),
+                                      int(text(broot, "width", "0")), int(text(broot, "height", "0"))))
+        b += struct.pack("<H", len(layers)) + b"".join(layers)
         with open(os.path.join(romfs, "rooms", rname + ".bin"), "wb") as f:
             f.write(b)
         code["rooms"][rname] = rcode

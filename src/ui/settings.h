@@ -15,7 +15,9 @@ struct Settings {
     int deadzonePct = 20;    // C-stick inner deadzone, 5..45
     int volumePct = 100;     // master volume, 0..100
     bool perfInfo = false;   // frame-time info bar on the top screen (dev); off by default
-    bool devLine = false;    // dev: live exit-blocker counts on the top screen (pause panel DEV tab)
+    bool devLine = false;
+    bool drawBase = false;   // dev A/B: Renderer::rebaseDraws
+    bool goreCached = true;  // dev A/B: Renderer::cachedRecordings    // dev: live exit-blocker counts on the top screen (pause panel DEV tab)
 
     bool load(const char* path);
     bool save(const char* path) const;

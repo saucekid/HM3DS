@@ -159,6 +159,7 @@ struct View {
     int object = -1;
 };
 extern View views[8];
+extern int viewCurrent;  // view_current: which view the draw events are running for
 extern bool viewsEnabled;
 
 // ---- driving the runtime (main.cpp) ----

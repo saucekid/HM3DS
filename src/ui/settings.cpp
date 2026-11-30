@@ -30,6 +30,8 @@ bool Settings::load(const char* path) {
         else if (!strcmp(line, "volume")) volumePct = std::clamp(v, 0, 100);
         else if (!strcmp(line, "perfinfo")) perfInfo = v != 0;
         else if (!strcmp(line, "devline")) devLine = v != 0;
+        else if (!strcmp(line, "drawbase")) drawBase = v != 0;
+        else if (!strcmp(line, "gorecached")) goreCached = v != 0;
     }
     fclose(f);
     return true;
@@ -38,8 +40,8 @@ bool Settings::load(const char* path) {
 bool Settings::save(const char* path) const {
     FILE* f = fopen(path, "w");
     if (!f) return false;
-    fprintf(f, "scale=%d\nsmoothing=%d\nassist=%d\nfollowmove=%d\ndeadzone=%d\nvolume=%d\nperfinfo=%d\ndevline=%d\n", scale,
-            smoothing, assist, followMove ? 1 : 0, deadzonePct, volumePct, perfInfo ? 1 : 0, devLine ? 1 : 0);
+    fprintf(f, "scale=%d\nsmoothing=%d\nassist=%d\nfollowmove=%d\ndeadzone=%d\nvolume=%d\nperfinfo=%d\ndevline=%d\ndrawbase=%d\ngorecached=%d\n", scale,
+            smoothing, assist, followMove ? 1 : 0, deadzonePct, volumePct, perfInfo ? 1 : 0, devLine ? 1 : 0, drawBase ? 1 : 0, goreCached ? 1 : 0);
     fclose(f);
     return true;
 }

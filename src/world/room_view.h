@@ -64,6 +64,12 @@ public:
         }
     }
 
+    // Room background image layers (behind everything, or in front when `foreground`), tiled and
+    // scrolled as GM does: each layer moves by (hspeed, vspeed) per step. `steps` = steps since the
+    // room started.
+    void drawBackgrounds(gfx::Renderer& r, double steps, bool foreground);
+    bool hasBackgrounds() const { return !room_.bgLayers.empty(); }
+
     // Tile layers only (the floor), in depth order; used for the bottom screen's floor backdrop.
     void drawTiles(gfx::Renderer& r) {
         for (const TileRange& tr : ranges_) r.drawStatic(tileBuf_, tr.first, tr.count, &tilesets_[tr.bg]);

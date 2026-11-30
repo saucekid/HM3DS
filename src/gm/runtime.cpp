@@ -22,6 +22,7 @@ Inst* G = &gGlobal;
 Profile prof;
 InputState input;
 View views[8];
+int viewCurrent = 0;
 bool viewsEnabled = false;
 
 namespace {
@@ -167,7 +168,7 @@ static Value getGlobalBuiltin(int vid, int idx) {
         case V_room_speed: return Value((double)W.roomSpeed);
         case V_room_persistent: return Value(W.roomPersistent[W.room]);
         case V_view_enabled: return Value(viewsEnabled);
-        case V_view_current: return Value(0.0);
+        case V_view_current: return Value((double)viewCurrent);
         case V_view_visible: return Value(v.visible);
         case V_view_xview: return Value(v.x);
         case V_view_yview: return Value(v.y);
@@ -429,9 +430,9 @@ Stats stats() { return {(int)W.all.size(), W.eventsRun, (int)W.missing.size(), W
 
 void dumpVars(Inst* i, FILE* f) {
     if (!i || !f) return;
-    fprintf(f, "  %s id %d x %.1f y %.1f spr %d img %.2f speed %.2f dir %.1f path %d alarms",
-            i->object >= 0 ? gm_objects[i->object].name : "global", i->id, i->x, i->y, i->sprite_index, i->image_index, i->speed,
-            i->direction, (int)i->path_index);
+    fprintf(f, "  %s id %d x %.1f y %.1f depth %.0f spr %d img %.2f speed %.2f dir %.1f path %d alarms",
+            i->object >= 0 ? gm_objects[i->object].name : "global", i->id, i->x, i->y, i->depth, i->sprite_index,
+            i->image_index, i->speed, i->direction, (int)i->path_index);
     for (double a : i->alarm) fprintf(f, " %.0f", a);
     fputc('\n', f);
     for (const auto& kv : i->vars) {

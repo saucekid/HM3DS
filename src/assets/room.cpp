@@ -9,7 +9,7 @@ bool Room::load(const char* path) {
     FILE* f = fopen(path, "rb");
     if (!f) return false;
     bool ok = fread(&header, sizeof header, 1, f) == 1 && memcmp(header.magic, "HMRM", 4) == 0 &&
-              header.version == 2;
+              (header.version == 2 || header.version == 3);
     if (ok) {
         views.resize(header.viewCount);
         instances.resize(header.instanceCount);
@@ -23,6 +23,14 @@ bool Room::load(const char* path) {
         if (ok) {
             pages.resize(npages);
             ok = npages == 0 || fread(pages.data(), 2, npages, f) == npages;
+        }
+        if (ok && header.version >= 3) {
+            u16 nl = 0;
+            ok = fread(&nl, 2, 1, f) == 1;
+            if (ok) {
+                bgLayers.resize(nl);
+                ok = nl == 0 || fread(bgLayers.data(), sizeof(BgLayerRec), nl, f) == nl;
+            }
         }
         // The file must end exactly here.
         ok = ok && fgetc(f) == EOF;

@@ -106,6 +106,8 @@ bool RoomView::load(const char* name, assets::SpriteBank& bank, const assets::Ob
     if (n) GSPGPU_FlushDataCache(tileBuf_.verts, n * sizeof(gfx::Vertex));
     stats_.tileRanges = (int)ranges_.size();
 
+    for (const assets::BgLayerRec& bl : room_.bgLayers) loadTileset(bl.background, names);
+
     // ---- instances in depth order (stable: creation order within a depth) ----
     for (size_t i = 0; i < room_.instances.size(); ++i) {
         int o = room_.instances[i].object;
@@ -117,6 +119,30 @@ bool RoomView::load(const char* name, assets::SpriteBank& bank, const assets::Ob
     playerObject_ = names.find("objects", "objPlayer");
     stats_.loadMs = (svcGetSystemTick() - t0) * 1000.f / SYSCLOCK_ARM11;
     return true;
+}
+
+void RoomView::drawBackgrounds(gfx::Renderer& r, double steps, bool foreground) {
+    const float rw = room_.header.width, rh = room_.header.height;
+    for (const assets::BgLayerRec& bl : room_.bgLayers) {
+        if (!bl.visible || (bl.foreground != 0) != foreground) continue;
+        if (bl.background >= tilesetLoaded_.size() || !tilesetLoaded_[bl.background]) continue;
+        C3D_Tex& tex = tilesets_[bl.background];
+        float bw = bl.width ? bl.width : tex.width, bh = bl.height ? bl.height : tex.height;
+        if (bl.stretch) { bw = rw; bh = rh; }
+        const float u1 = (bl.width ? bl.width : tex.width) / (float)tex.width;
+        const float v1 = 1.f - (bl.height ? bl.height : tex.height) / (float)tex.height;
+        double ox = bl.x + bl.hspeed * steps, oy = bl.y + bl.vspeed * steps;
+        float x0 = (float)ox, y0 = (float)oy;
+        if (bl.htiled) x0 = (float)(std::fmod(ox, (double)bw) - (std::fmod(ox, (double)bw) > 0 ? bw : 0));
+        if (bl.vtiled) y0 = (float)(std::fmod(oy, (double)bh) - (std::fmod(oy, (double)bh) > 0 ? bh : 0));
+        r.setTexture(&tex);
+        const float uv[8] = {0, 1.f, u1, 1.f, 0, v1, u1, v1};  // tl, tr, bl, br
+        for (float y = y0; y < (bl.vtiled ? rh : y0 + 1); y += bh)
+            for (float x = x0; x < (bl.htiled ? rw : x0 + 1); x += bw) {
+                const float p[8] = {x, y, x + bw, y, x, y + bh, x + bw, y + bh};
+                r.quadUV(p, uv, 0xFFFFFFFF);
+            }
+    }
 }
 
 bool RoomView::focus(float& x, float& y) const {

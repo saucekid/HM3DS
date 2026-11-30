@@ -109,7 +109,10 @@ assets::FontBank* gFonts = nullptr;
 gfx::Camera* gCam = nullptr;
 const input::Bindings* gBindings = nullptr;  // for translating the game's key prompts
 int gSpriteDrawFails = 0;
-float gCmdUse = 0, gCmdMax = 0;  // C3D command buffer use: last frame, peak
+float gCmdUse = 0, gCmdMax = 0;
+float gLogicMax = 0; unsigned long gLogicMaxFrame = 0;
+double gRoomSteps = 0;  // steps since the current room started (background layer scrolling)
+int gStepRoom = -1;  // C3D command buffer use: last frame, peak
 
 bool bridgeSpriteInfo(int s, gm::SpriteInfo& o) {
     if (s < 0 || s >= gBank->count()) return false;
@@ -324,9 +327,18 @@ void bridgeDrawQuad(const double* xy, const uint32_t* bgr, double a) {
     gRenderer->quad4(p, c);
 }
 
+// Readability on the 3DS screens: some of the game's fonts are drawn larger everywhere, and measured
+// the same way (string_width/height), so the game's own centring and letter-by-letter layout follow.
+// fntDate: chapter-card date and place, loading tips, chapter-select info, location names.
+// fntCheckpoint: STAGE CLEAR, secret (letter) pickups.
+std::vector<float> gFontScale;
+float fontScale(int font) { return font >= 0 && font < (int)gFontScale.size() ? gFontScale[font] : 1.f; }
+
 void bridgeDrawText(int font, double x, double y, const std::string& text, double xs, double ys, double ang,
                     uint32_t bgr, double a, int halign, int valign) {
     const std::string shown = gBindings ? ui::translatePrompt(text, *gBindings) : text;
+    xs *= fontScale(font);
+    ys *= fontScale(font);
     gFonts->draw(*gRenderer, *gBank, font, (float)x, (float)y, shown, (float)xs, (float)ys, (float)ang,
                  gfx::gmColor(bgr, (float)a), halign, valign);
 }
@@ -334,8 +346,8 @@ void bridgeDrawText(int font, double x, double y, const std::string& text, doubl
 void bridgeTextSize(int font, const std::string& text, double& w, double& h) {
     float fw, fh;
     gFonts->measure(font, gBindings ? ui::translatePrompt(text, *gBindings) : text, fw, fh);
-    w = fw;
-    h = fh;
+    w = fw * fontScale(font);
+    h = fh * fontScale(font);
 }
 
 void bridgeSetFog(bool on, uint32_t bgr) { gRenderer->setFlat(on, gfx::gmColor(bgr, 1.f)); }
@@ -435,6 +447,40 @@ void bridgeInput(const input::Input& in, const input::Raw& raw, const gfx::Camer
     // Cursor offset (view pixels, screen axes) -> virtual display coordinates around the centre.
     s.displayMouseX = s.displayW * 0.5 + in.cursorX * s.displayW / cam.viewW;
     s.displayMouseY = s.displayH * 0.5 + in.cursorY * s.displayH / cam.viewH;
+
+    // The biker's interrogation (objFinalDialogue / objFinalDialogue2) picks one of two questions by
+    // where the mouse pointer hovers. Here the D-pad / Circle Pad chooses the line instead (up = the
+    // first, down = the second) and the pointer is put on it, so the game's own hover highlight and
+    // click run unchanged; A or the attack button asks.
+    static int dlg1 = -2, dlg2 = -2, choice = 0;
+    static bool prevUp = false, prevDown = false;
+    if (dlg1 == -2) { dlg1 = gNames->find("objects", "objFinalDialogue"); dlg2 = gNames->find("objects", "objFinalDialogue2"); }
+    bool asking = (dlg1 >= 0 && !gm::instancesOf(dlg1).empty()) || (dlg2 >= 0 && !gm::instancesOf(dlg2).empty());
+    if (asking) {
+        bool up = (raw.keys & KEY_DUP) || in.moveY < -0.5f, down = (raw.keys & KEY_DDOWN) || in.moveY > 0.5f;
+        if (up && !prevUp) choice = 0;
+        if (down && !prevDown) choice = 1;
+        prevUp = up; prevDown = down;
+        // Line centres in the dialogue's 400x256 mouse space: 256-49.5 (first), 256-31.5 (second).
+        s.displayMouseX = s.displayW * 0.5;
+        s.displayMouseY = s.displayH * ((choice == 0 ? 256 - 49.5 : 256 - 31.5) / 256.0);
+        s.mouse[1] = s.mouse[1] || in.held(input::Execute);
+    } else {
+        choice = 0;
+    }
+
+    // The letter puzzle (pause menu > Puzzle) drags letters with the mouse. The bottom screen is its
+    // touchpad: the touch point maps onto the puzzle's screen (the pause room's view) and touching
+    // holds the left button, so the game's own press / drag / release logic runs.
+    static int puzzleObj = -2;
+    static double lastTx = 0.5, lastTy = 0.5;
+    if (puzzleObj == -2) puzzleObj = gNames->find("objects", "objPuzzle");
+    if (puzzleObj >= 0 && !gm::instancesOf(puzzleObj).empty()) {
+        if (raw.touching) { lastTx = raw.touchX / 320.0; lastTy = raw.touchY / 240.0; }
+        s.displayMouseX = s.displayW * lastTx;
+        s.displayMouseY = s.displayH * lastTy;
+        s.mouse[1] = raw.touching;
+    }
 }
 
 } // namespace
@@ -483,7 +529,14 @@ int main() {
     for (int p = 0; ok && p < bank.pageCount(); ++p)
         if (bank.pageInfo(p).group == 0) bank.loadPage(p);
     bootLog("core pages loaded");
-    if (ok) fonts.setButtons(bank);  // inline 3DS button icons in prompts (tools/make_buttons.py)
+    if (ok) fonts.setButtons(bank);
+    if (ok) {
+        gFontScale.assign(names.section("fonts").size(), 1.f);
+        for (const char* f : {"fntDate", "fntCheckpoint"}) {
+            int i = names.find("fonts", f);
+            if (i >= 0) gFontScale[i] = 1.5f;
+        }
+    }  // inline 3DS button icons in prompts (tools/make_buttons.py)
     gFonts = &fonts;
     gBank = &bank; gRenderer = &renderer; gView = &viewA; gSpareView = &viewB; gObjects = &objects; gNames = &names;
 
@@ -651,10 +704,14 @@ int main() {
             }
         }
         u64 tl = svcGetSystemTick();
-        if (frame < 5 || frame % 30 == 0 || dev.tracing(frame)) { char b[32]; snprintf(b, sizeof b, "frame %lu step", (unsigned long)frame); bootLog(b); }
+        // No periodic boot.log line: each SD write costs ~40 ms, a visible hitch every 30 frames.
+        if (frame < 5 || dev.tracing(frame)) { char b[32]; snprintf(b, sizeof b, "frame %lu step", (unsigned long)frame); bootLog(b); }
+        renderer.rebaseDraws = userSettings.drawBase;        // DEV tab hardware A/B switches
+        renderer.cachedRecordings = userSettings.goreCached;
         if (dev.killAll && frame == dev.killAll) devtools::requestKillAll();
         if (ok) devtools::runPending();  // pause panel DEV actions (once the level is running)
         if (ok) gm::step();
+        if (ok) { if (gm::currentRoom() != gStepRoom) { gStepRoom = gm::currentRoom(); gRoomSteps = 0; } else ++gRoomSteps; }
         // The pause menu with RESTART: objPause swaps itself for objPauseUpdated when objGame.isUpdated,
         // but objGame (rmEnableSteam's controller) is not always around; do the same swap here.
         if (ok && pauseOld >= 0 && pauseUpd >= 0) {
@@ -669,6 +726,7 @@ int main() {
         if (ok) devtools::meleeAssist();
         if (ok) devtools::update(!gm::instancesOf(playerObj).empty());
         float logicMs = ticksToMs(svcGetSystemTick() - tl);
+        if (logicMs > gLogicMax) { gLogicMax = logicMs; gLogicMaxFrame = frame; }  // worst frame since the last run log
         if (frame < 4 || dev.tracing(frame)) bootLog("  logic done");
         ++frame;
 
@@ -748,11 +806,13 @@ int main() {
                 renderer.setMatrix(mvp);
             }
             gm::runPreDrawEvents(order);
+            if (gView->hasBackgrounds()) gView->drawBackgrounds(renderer, gRoomSteps, false);  // e.g. the ending's road
             if (stereo)
                 gView->drawMergedDepth(renderer, order, [](gm::Inst* i) { gm::runDrawEvent(i); },
                                      [&](double d) { renderer.setParallax(parallaxForDepth(d)); });
             else
                 gView->drawMerged(renderer, order, [](gm::Inst* i) { gm::runDrawEvent(i); });
+            if (gView->hasBackgrounds()) gView->drawBackgrounds(renderer, gRoomSteps, true);
             gm::drawCull.on = false;
             // Draw GUI layer (full-screen effects), fitted exactly to the top screen like GM's window.
             if (gm::hasGuiEvents(order)) {
@@ -857,8 +917,27 @@ int main() {
             } else {
                 renderer.begin(bottomMvp);
             }
-            hud.setFloor(floor);
-            hud.draw(renderer, frame, in);
+            // A room with a second visible view (the biker ending: road on top, credits in view 1)
+            // shows that view here, its draw events run again with view_current = 1 as GM does per view.
+            bool view2 = ok && gm::viewsEnabled && gm::views[1].visible && gView->room().views.size() > 1 &&
+                         gView->room().views[1].visible;
+            if (view2) {
+                const gm::View& v1 = gm::views[1];
+                renderer.rect(0, 0, 320, 240, 0xFF000000u);
+                // full view width across the screen; the window runs below the view so text scrolling
+                // up from the room's bottom edge has room to enter
+                float sc = 320.f / (float)std::max(1.0, v1.w);
+                C3D_Mtx vm;
+                Mtx_OrthoTilt(&vm, (float)v1.x, (float)(v1.x + v1.w), (float)(v1.y + 240.f / sc), (float)v1.y, 0.f, 1.f, true);
+                renderer.setMatrix(vm, false);
+                gm::viewCurrent = 1;
+                for (gm::Inst* i : gm::drawOrder()) gm::runDrawEvent(i);
+                gm::viewCurrent = 0;
+                renderer.setMatrix(bottomMvp, false);
+            } else {
+                hud.setFloor(floor);
+                hud.draw(renderer, frame, in);
+            }
             renderer.end();
             if (frame < 5 || dev.tracing(frame)) bootLog("  bottom drawn");
         }
@@ -931,6 +1010,8 @@ int main() {
                 if (gm::gridCheck)
                     fprintf(f, "grid check: %d mismatches\n%s", gm::gridMismatches, gm::gridMismatchInfo.c_str());
                 fprintf(f, "gpu cmdbuf %.0f%% last frame, %.0f%% peak\n", gCmdUse * 100, gCmdMax * 100);
+                fprintf(f, "worst logic frame since last log: %.1f ms at frame %lu\n", gLogicMax, gLogicMaxFrame);
+                gLogicMax = 0;
                 fprintf(f, "verts last frame %d, dropped %d, cmds %d\n", renderer.lastUsed(), renderer.lastDropped(),
                         renderer.lastCmds());
                 for (size_t si = 0; si < gSurfaces.size(); ++si)

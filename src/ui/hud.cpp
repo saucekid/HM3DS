@@ -89,8 +89,13 @@ bool Hud::init(const assets::Names& names, assets::SpriteBank& bank, assets::Fon
     objPlayer_ = names.find("objects", "objPlayer");
     objPlayerDead_ = names.find("objects", "objPlayerDead");
     objMaskMenu_ = names.find("objects", "objMaskMenu");
-    objEffector_ = names.find("objects", "objEffector");  // owns the game's points/ammo HUD (its dir)
+    objEffector_ = names.find("objects", "objEffector");
+    objFx_ = objEffector_;  // owns the game's points/ammo HUD (its dir)
     objPause_ = names.find("objects", "objPause");
+    objPuzzle_ = names.find("objects", "objPuzzle");
+    objLetter_ = names.find("objects", "objLetter");
+    objLetterDone_ = names.find("objects", "objLetterDone");
+    objLetterSocket_ = names.find("objects", "objLetterSocket");
     objPauseUpd_ = names.find("objects", "objPauseUpdated");
     for (const char* n : {"objPhoneConversation", "objDoctorTalk", "objHospitalTalk", "objPoliceTalk",
                           "objFinalDialogue", "objFinalDialogue2"}) {
@@ -150,6 +155,32 @@ void Hud::plain(gfx::Renderer& r, const char* s, float x, float y, float scale, 
 void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
     Mode m = mode();
     frame_ = frame;
+    if (m == Paused && objPuzzle_ >= 0 && first(objPuzzle_)) {
+        // Letter puzzle: this screen is the puzzle's touchpad, laid out as a scaled mirror of the
+        // puzzle above (its 480x270 screen -> 320x240), so a letter is touched where it is drawn.
+        const float sx = 320.f / 480.f, sy = 240.f / 270.f;
+        const float band = 44.f * sy;
+        r.rect(0, 0, 320, 240, rgba(0x08, 0x02, 0x10));
+        r.rect(0, 0, 320, band, kBlack);
+        r.rect(0, 240 - band, 320, 240, kBlack);
+        r.rect(0, band, 320, band + 1, alpha(kFuchsia, 0x60));
+        r.rect(0, 240 - band - 1, 320, 240 - band, alpha(kFuchsia, 0x60));
+        plain(r, "PUZZLE", 160, 12, 0.7f, rgba(0xF2, 0xF2, 0xF2), 1);
+        plain(r, "TOUCH A LETTER AND DRAG IT TO ITS SLOT", 160, 240 - band + 14, 0.45f, rgba(0xB4, 0xB4, 0xBC), 1);
+        for (int o : {objLetterSocket_, objLetterDone_, objLetter_}) {  // sockets, placed, loose (on top)
+            if (o < 0) continue;
+            for (gm::Inst* i : gm::instancesOf(o)) {
+                if (i->sprite_index < 0) continue;
+                bank_->emit(r, i->sprite_index, (int)i->image_index, (float)i->x * sx, (float)i->y * sy,
+                            (float)i->image_xscale * sx, (float)i->image_yscale * sy, (float)i->image_angle, 0xFFFFFFFF);
+            }
+        }
+        if (touchHeld_) {
+            r.rect(lastTouchX_ - 10, lastTouchY_, lastTouchX_ + 10, lastTouchY_ + 1, alpha(kAqua, 0xB0));
+            r.rect(lastTouchX_, lastTouchY_ - 10, lastTouchX_ + 1, lastTouchY_ + 10, alpha(kAqua, 0xB0));
+        }
+        return;
+    }
     if (m == Paused) {  // plain black like the game's pause screen above, so both read as one
         r.rect(0, 0, 320, 240, kBlack);
         drawPause(r, frame, in);
@@ -189,6 +220,19 @@ void Hud::draw(gfx::Renderer& r, u32 frame, const input::Input& in) {
         float top = 240.f * (1.f - cover);
         r.rect(0, top, 320, 240, kBlack);
         if (textAlpha > 0) drawTitleWave(r, frame, "PICK A MASK", 160, std::max(120.f, top + 30.f), textAlpha);
+    } else if (m == Play) {
+        // A dialogue that just ended leaves its letterbox to objEffector, which shrinks it (blackx,
+        // -3 a frame from about 45). The black here retreats with the top screen's lower bar instead of
+        // the screen cutting from black to the HUD.
+        if (gm::Inst* fx = first(objFx_)) {
+            // objEffector rests at 0; its story-room children (objEffectorHouse/Hospital) rest at 15.
+            const float rest = fx->object == objFx_ ? 0.f : 15.f;
+            float bx = (float)gm::getv(fx, V_blackx).num() - rest;
+            if (bx > 0) {
+                float c = std::clamp(bx / (45.f - rest), 0.f, 1.f);
+                r.rect(0, 240.f * (1.f - c), 320, 240, kBlack);
+            }
+        }
     }
 }
 
@@ -475,10 +519,15 @@ void Hud::pauseTouch(int x, int y, input::Input& in) {
     }
     if (tab_ == 2) {  // DEV: three action rows, then the read-only exit report
         int row = (int)((y - kRowY0) / kSetRowH);
-        if (y < kRowY0 || row > 2) return;
+        if (y < kRowY0 || row > 4) return;
         if (row == 0) devtools::requestKillAll();
         else if (row == 1) devtools::requestGoToExit();
-        else if (settings_) { settings_->devLine = !settings_->devLine; commit(in); }
+        else if (settings_) {
+            if (row == 2) settings_->devLine = !settings_->devLine;
+            if (row == 3) settings_->drawBase = !settings_->drawBase;
+            if (row == 4) settings_->goreCached = !settings_->goreCached;
+            commit(in);
+        }
         flashRow_ = row;
         flashUntil_ = frame_ + 8;
         return;
@@ -541,6 +590,7 @@ TouchActions Hud::handleTouch(input::Raw& raw, input::Input& in) {
     in.settings.padCy = kPadY;
     in.settings.padR = kPadR;
     bool down = raw.touching && !touchHeld_;
+    if (raw.touching) { lastTouchX_ = (float)raw.touchX; lastTouchY_ = (float)raw.touchY; }
     touchHeld_ = raw.touching;
     restartDown_ = false;
 
@@ -564,7 +614,8 @@ TouchActions Hud::handleTouch(input::Raw& raw, input::Input& in) {
     if (swallow_ && !keys) swallow_ = false;
     if (listen_ >= 0 || swallow_) raw.keys = 0;  // remap keys never reach the game
 
-    if (m == Paused && down) pauseTouch(raw.touchX, raw.touchY, in);
+    const bool puzzle = objPuzzle_ >= 0 && first(objPuzzle_);  // the touch screen is the puzzle's mouse
+    if (m == Paused && down && !puzzle) pauseTouch(raw.touchX, raw.touchY, in);
     // Seamless resume: once the game's pause object switches to resuming (on = 0, not quitting),
     // skip its ~20-frame fade-out of the tinted freeze-frame so play returns within two frames.
     if (m == Paused) {
@@ -655,10 +706,12 @@ void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
     } else if (tab_ == 2) {
         const devtools::Blockers& b = devtools::blockers();
         const bool queued = devtools::pending();
-        const char* names[3] = {"KILL ALL ENEMIES", "GO TO EXIT", "LIVE EXIT LINE"};
-        const char* vals[3] = {queued ? "ON RESUME" : "TAP", queued ? "ON RESUME" : "TAP",
-                               settings_ && settings_->devLine ? "ON" : "OFF"};
-        for (int i = 0; i < 3; ++i) {
+        const char* names[5] = {"KILL ALL ENEMIES", "GO TO EXIT", "LIVE EXIT LINE", "DRAW OFFSETS", "GORE"};
+        const char* vals[5] = {queued ? "ON RESUME" : "TAP", queued ? "ON RESUME" : "TAP",
+                               settings_ && settings_->devLine ? "ON" : "OFF",
+                               settings_ && settings_->drawBase ? "BASE" : "INDEX",
+                               settings_ && !settings_->goreCached ? "PER FRAME" : "CACHED"};
+        for (int i = 0; i < 5; ++i) {
             float y0 = kRowY0 + i * kSetRowH;
             if (flash && flashRow_ == i) r.rect(14, y0, 306, y0 + kSetRowH - 1, alpha(kWhite, 0x14));
             plain(r, names[i], 16, y0 + 8, rs, label);
@@ -666,7 +719,7 @@ void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
             r.rect(14, y0 + kSetRowH - 1, 306, y0 + kSetRowH, rule);
         }
         // What the floor's exit is waiting for, as of the last frame of play.
-        float y = kRowY0 + 3 * kSetRowH + 6;
+        float y = kRowY0 + 5 * kSetRowH + 3;
         plain(r, b.valid ? "EXIT IS WAITING FOR" : "NO LEVEL RUNNING", 16, y, 0.5f, faint);
         if (b.valid) {
             char line[3][64];
@@ -674,7 +727,7 @@ void Hud::drawPause(gfx::Renderer& r, u32 frame, const input::Input& in) {
             snprintf(line[1], sizeof line[1], "FAT MEN %d   BOSSES %d   FILES %d   SHOTS %d", b.fatAlive, b.boss + b.bossgun,
                      b.files, b.ebullet);
             snprintf(line[2], sizeof line[2], "LEVEL DONE %d   ELEVATORS OPEN %d OF %d", b.done, b.elevatorsOpen, b.elevators);
-            for (int i = 0; i < 3; ++i) plain(r, line[i], 16, y + 16 + i * 16, 0.5f, value);
+            for (int i = 0; i < 3; ++i) plain(r, line[i], 16, y + 12 + i * 12, 0.45f, value);
         }
     } else if (tab_ == 1) {
         for (int idx = 0; idx < 8; ++idx) {

@@ -51,13 +51,35 @@ def implemented_builtins(runtime_dir):
 # Port readability tweaks applied to the game's source text before transpiling: {object: [(old, new)]}.
 # Each `old` must match exactly; a miss is reported so a changed source can't silently drop a patch.
 SOURCE_PATCHES = {
+    # Tutorial: the movement line is built from the key variables ("your " + "W"+"A"+"S"+"D" +
+    # "-keys and MOUSE."), so the prompt translation never saw WASD. As one literal it does
+    # (Circle Pad and C-Stick icons). Script patches are keyed by script name.
+    "scrGetMessage": [
+        ('my_id.line2[1]="your "+upkey+leftkey+downkey+rightkey+"-keys and MOUSE."',
+         'my_id.line2[1]="your WASD-keys and MOUSE."'),
+    ],
+    # Chapter clear banner, letter by letter in fntPointShow (shared with other screens, so scaled
+    # here, not per font): letters 1.5x, spaced and centred to match.
+    "objLevelComplete": [
+        ("start_x=view_wview[0]/2-string_width(text)*0.5", "start_x=view_wview[0]/2-string_width(text)*0.75"),
+        (",letter,1,1,0)", ",letter,1.5,1.5,0)"),
+        ("start_x+=string_width(letter)", "start_x+=string_width(letter)*1.5"),
+    ],
+    # The gore surfaces survive the pause only if the surface manager sees a pause object at the pause
+    # room's start, but rmPause's objPause immediately swaps itself for objPauseUpdated (the menu with
+    # Restart), so the guard missed and Resume came back with every surface freed: all gore gone.
+    "objSurfaceManager": [
+        ("if instance_exists(objPause) exit",
+         "if instance_exists(objPause) or instance_exists(objPauseUpdated) exit"),
+    ],
     # The floor's location name ("Brickell Metro Station") under the car at level start: fntDate is
     # tiny on the 3DS top screen, so draw it at twice the size (shadow offset doubled to match).
     "objEffector": [
+        # (fntDate is already drawn 1.5x by the port, so 1.333 here makes 2x.)
         ("draw_text(view_wview[0]/2+1,view_hview[0]*0.7+1,leveltitle)",
-         "draw_text_transformed(view_wview[0]/2+2,view_hview[0]*0.7+2,leveltitle,2,2,0)"),
+         "draw_text_transformed(view_wview[0]/2+2,view_hview[0]*0.7+2,leveltitle,1.333,1.333,0)"),
         ("draw_text(view_wview[0]/2,view_hview[0]*0.7,leveltitle)",
-         "draw_text_transformed(view_wview[0]/2,view_hview[0]*0.7,leveltitle,2,2,0)"),
+         "draw_text_transformed(view_wview[0]/2,view_hview[0]*0.7,leveltitle,1.333,1.333,0)"),
     ],
 }
 
@@ -153,9 +175,14 @@ def main():
 
     # ---- scripts ----
     script_src = []
+    patched = set()
     for n in scripts:
         with open(os.path.join(proj, "scripts", n + ".gml"), encoding="utf-8", errors="replace") as f:
             src = f.read()
+        for old, new in SOURCE_PATCHES.get(n, []):
+            if old in src:
+                src = src.replace(old, new)
+                patched.add((n, old))
         u = Unit(prog, "script")
         try:
             script_src.append(u.function(parse(src), f"gm::Value s_{n}(gm::Inst* self, gm::Inst* other, gm::Args args)",
@@ -167,7 +194,6 @@ def main():
 
     # ---- objects ----
     obj_chunks, obj_tables, decls, draw_cull = [], [], [], []
-    patched = set()
     for oi, on in enumerate(obj_names):
         root = ET.parse(os.path.join(proj, "objects", on + ".object.gmx")).getroot()
         parent = root.findtext("parentName")

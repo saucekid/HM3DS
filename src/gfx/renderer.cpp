@@ -68,6 +68,7 @@ void Renderer::releaseGpu(Recording& rec) {
 
 void Renderer::replay(Recording& rec, float dx, float dy, float xs, float ys, u32 m) {
     if (!active_ || rec.vertCount <= 0) return;
+    if (!cachedRecordings) { replayPerFrame(rec, dx, dy, xs, ys, m); return; }
     if (!rec.gpu) rec.gpu.reset(new RecGpu());
     RecGpu& g = *rec.gpu;
     // Appending is possible while the recording only grew at its end with the same transform: every
@@ -271,6 +272,8 @@ void Renderer::applyBaseState() {
     BufInfo_Init(&dynInfo_);
     BufInfo_Add(&dynInfo_, buffers_[which_], sizeof(Vertex), 3, 0x210);
     C3D_SetBufInfo(&dynInfo_);
+    curBase_ = buffers_[which_];
+    curTex_ = nullptr;
 
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
@@ -308,8 +311,18 @@ void Renderer::beginDeferred(const C3D_Mtx& mvp) {
     cmds_.push_back(c);
 }
 
+// The GPU reads this frame's vertices only once the frame is submitted, so the CPU cache is written
+// back once for everything appended since the last sync, not once per batch: a scene of many small
+// batches (the disco floor switches blend mode twice per tile) paid a system call per batch.
+void Renderer::syncVerts() {
+    if (used_ > flushed_)
+        GSPGPU_FlushDataCache(buffers_[which_] + flushed_, (used_ - flushed_) * sizeof(Vertex));
+    flushed_ = used_;
+}
+
 void Renderer::endDeferred() {
     flush();
+    syncVerts();
     deferred_ = false;
     active_ = false;
     lastCalls_ = calls_;
@@ -344,10 +357,48 @@ void Renderer::applyMatrix(const C3D_Mtx& m, bool parallax, float shift, float p
 // vertices into the buffer), drawing triangles from the wrong vertices; emulators don't show it.
 void Renderer::drawRange(const Vertex* base, int first, int count) {
     if (count <= 0) return;
-    BufInfo_Init(&rangeInfo_);
-    BufInfo_Add(&rangeInfo_, base + first, sizeof(Vertex), 3, 0x210);
-    C3D_SetBufInfo(&rangeInfo_);
-    C3D_DrawArrays(GPU_TRIANGLES, 0, count);
+    if (rebaseDraws) {
+        BufInfo_Init(&rangeInfo_);
+        BufInfo_Add(&rangeInfo_, base + first, sizeof(Vertex), 3, 0x210);
+        C3D_SetBufInfo(&rangeInfo_);
+        curBase_ = nullptr;
+        C3D_DrawArrays(GPU_TRIANGLES, 0, count);
+        return;
+    }
+    // The attribute buffer config only changes between the frame buffer and a static buffer (tiles,
+    // gore): re-sending it before every draw doubled the command stream, twice over in 3D.
+    if (base != curBase_) {
+        BufInfo_Init(&rangeInfo_);
+        BufInfo_Add(&rangeInfo_, base, sizeof(Vertex), 3, 0x210);
+        C3D_SetBufInfo(&rangeInfo_);
+        curBase_ = base;
+    }
+    C3D_DrawArrays(GPU_TRIANGLES, first, count);
+}
+
+void Renderer::bindTex(C3D_Tex* t) {
+    if (t == curTex_) return;
+    C3D_TexBind(0, t);
+    curTex_ = t;
+}
+
+// The original replay: every frame, each batch is copied (transformed) into the per-frame buffer.
+void Renderer::replayPerFrame(const Recording& rec, float dx, float dy, float xs, float ys, u32 m) {
+    auto mul = [](u32 a, u32 b, int sh) { return ((((a >> sh) & 0xFF) * ((b >> sh) & 0xFF) + 127) / 255) << sh; };
+    for (const RecBatch& b : rec.batches) {
+        setTexture(b.tex);
+        int n = (int)b.verts.size();
+        if (used_ + n > maxVerts_) { dropped_ += n; return; }
+        Vertex* v = buffers_[which_] + used_;
+        for (int i = 0; i < n; ++i) {
+            Vertex o = b.verts[i];
+            o.x = dx + o.x * xs;
+            o.y = dy + o.y * ys;
+            o.color = mul(o.color, m, 0) | mul(o.color, m, 8) | mul(o.color, m, 16) | mul(o.color, m, 24);
+            v[i] = o;
+        }
+        used_ += n;
+    }
 }
 
 void Renderer::replayEye(float shift) {
@@ -379,13 +430,13 @@ void Renderer::replayEye(float shift) {
                 par = c.f;
                 if (!curHud) applyMatrix(cur, curPar, shift, par);
                 break;
-            case Op::Tex: C3D_TexBind(0, c.tex); break;
+            case Op::Tex: bindTex(c.tex); break;
             case Op::Blend: applyBlend(c.a); break;
             case Op::BlendExt: applyBlendExt(c.a, c.b); break;
             case Op::Flat: applyFlat(c.flag, c.color); break;
             case Op::Draw: drawRange(buffers_[which_], c.a, c.b); break;
             case Op::DrawStatic: {
-                C3D_TexBind(0, c.tex);
+                bindTex(c.tex);
                 drawRange(c.sbuf->verts, c.a, c.b);
                 break;
             }
@@ -428,14 +479,13 @@ void Renderer::setTexture(C3D_Tex* tex) {
     flush();
     tex_ = tex;
     if (deferred_) { Cmd c{}; c.op = Op::Tex; c.tex = tex; cmds_.push_back(c); return; }
-    C3D_TexBind(0, tex);
+    bindTex(tex);
 }
 
 void Renderer::flush() {
     if (!active_) return;
     int n = used_ - batchStart_;
     if (n <= 0) return;
-    GSPGPU_FlushDataCache(buffers_[which_] + batchStart_, n * sizeof(Vertex));
     if (deferred_) {
         Cmd c{};
         c.op = Op::Draw;
@@ -502,7 +552,7 @@ void Renderer::drawStatic(const StaticBuffer& buf, int first, int count, C3D_Tex
         verts_ += count;
         return;
     }
-    C3D_TexBind(0, tex);
+    bindTex(tex);
     drawRange(buf.verts, first, count);
     ++calls_;
     verts_ += count;
@@ -511,6 +561,7 @@ void Renderer::drawStatic(const StaticBuffer& buf, int first, int count, C3D_Tex
 
 void Renderer::end() {
     flush();
+    syncVerts();
     active_ = false;
     lastCalls_ = calls_;
     lastVerts_ = verts_;

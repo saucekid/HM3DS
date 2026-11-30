@@ -87,13 +87,16 @@ private:
     int objPlayer_ = -1, objPlayerDead_ = -1, objMaskMenu_ = -1, objEffector_ = -1;
     std::string slideName_;  // weapon box: name shown and how far it has slid in (0..1)
     float slide_ = 0;
+    int objFx_ = -1;         // objEffector instance object (dialogue bars: its blackx)
     int comboShown_ = 0;     // combo meter: count shown, slide (0..1), kill pop (1 -> 0)
     float comboSlide_ = 0, comboPop_ = 0;
     // The game's own sprites used here (from the user's extracted copy)
     int sprCursor_ = -1, sprCursorAction_ = -1, sprNoise_ = -1, sprScanlines_ = -1;
     bool touchHeld_ = false;
+    float lastTouchX_ = 160, lastTouchY_ = 120;
     bool restartDown_ = false;
-    int objPause_ = -1, objPauseUpd_ = -1;
+    int objPause_ = -1, objPauseUpd_ = -1, objPuzzle_ = -1;
+    int objLetter_ = -1, objLetterDone_ = -1, objLetterSocket_ = -1;  // puzzle pieces (mirrored on the touchpad)
     std::vector<int> cutsceneObjs_, storyPlayers_, titleObjs_;
     int sprAim_ = -1;
     std::string lastWeapon_ = "UNARMED";  // shown while a non-weapon attack animation plays

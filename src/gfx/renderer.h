@@ -123,7 +123,7 @@ public:
     // Frees a recording's GPU copy once the GPU can no longer be reading it.
     void releaseGpu(Recording& rec);
     void frameStart() {
-        collectRetired(); which_ ^= 1; lastUsed_ = used_; lastDropped_ = dropped_; lastCmds_ = (int)cmds_.size(); used_ = batchStart_ = dropped_ = 0; }
+        collectRetired(); which_ ^= 1; lastUsed_ = used_; lastDropped_ = dropped_; lastCmds_ = (int)cmds_.size(); used_ = batchStart_ = dropped_ = flushed_ = 0; }
     int lastUsed() const { return lastUsed_; }
     int lastDropped() const { return lastDropped_; }
     int lastCmds() const { return lastCmds_; }
@@ -170,6 +170,20 @@ private:
     C3D_AttrInfo attr_{};
     C3D_BufInfo dynInfo_{}, staticInfo_{}, rangeInfo_{};
     void drawRange(const Vertex* base, int first, int count);
+    void syncVerts();
+    void bindTex(C3D_Tex* t);
+    const void* curBase_ = nullptr;  // attribute buffer the GPU is set to (replay/immediate)
+    C3D_Tex* curTex_ = nullptr;      // texture bound on unit 0 during replay
+    int flushed_ = 0;  // this frame's vertices written back to memory for the GPU so far
+    void replayPerFrame(const Recording& rec, float dx, float dy, float xs, float ys, u32 m);
+public:
+    // Hardware A/B switches (pause panel DEV tab), for issues only real 3DS hardware shows:
+    // rebaseDraws: each draw points the attribute buffer at its first vertex and draws from index 0
+    //   (off: one buffer base, draws start at their offset, as before 47cf529).
+    // cachedRecordings: surface recordings (gore) drawn from their own persistent buffer
+    //   (off: copied into the per-frame vertex buffer every frame, the original path).
+    bool rebaseDraws = false, cachedRecordings = true;
+private:
     Vertex* buffers_[2] = {nullptr, nullptr};
     void retire(void* p);
     void collectRetired();
