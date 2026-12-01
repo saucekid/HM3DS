@@ -106,7 +106,7 @@ ifneq ($(ROMFS),)
 	export _3DSXFLAGS += --romfs=$(CURDIR)/$(ROMFS)
 endif
 
-.PHONY: all clean cia assets gen
+.PHONY: all clean cia assets gen banner
 
 all: $(BUILD) $(DEPSDIR)
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
@@ -130,8 +130,22 @@ assets:
 	done
 	@echo "romfs: $$(du -sh romfs | cut -f1)"
 	@"$(PYTHON)" tools/make_icon.py "$(GAME_DIR)" build/meta $(EXTRACT_DIR)/music/Hydrogen.ogg
-	@if [ -x "$(BANNERTOOL)" ]; then "$(BANNERTOOL)" makebanner -i build/meta/banner.png -a build/meta/banner.wav \
-		-o build/meta/banner.bnr; else echo "bannertool not found: CIA builds without a banner"; fi
+	@$(MAKE) --no-print-directory banner
+
+# HOME Menu banner. With your own image at local/banner_logo.png and pycgfx at local/pycgfx (both
+# git-ignored), the banner is a 3D block model of the image (tools/make_banner3d.py -> CGFX); otherwise
+# it is the flat build/meta/banner.png.
+BANNER_LOGO	?=	local/banner_logo.png
+PYCGFX		?=	local/pycgfx/main.py
+banner:
+	@if [ ! -x "$(BANNERTOOL)" ]; then echo "bannertool not found: CIA builds without a banner"; \
+	elif [ -f "$(BANNER_LOGO)" ] && [ -f "$(PYCGFX)" ]; then \
+		"$(PYTHON)" tools/make_banner3d.py "$(BANNER_LOGO)" build/meta/banner3d.gltf && \
+		(cd $(dir $(PYCGFX)) && "$(abspath $(PYTHON))" $(notdir $(PYCGFX)) "$(CURDIR)/build/meta/banner3d.gltf" \
+			"$(CURDIR)/build/meta/banner.cgfx") && \
+		"$(BANNERTOOL)" makebanner -ci build/meta/banner.cgfx -a build/meta/banner.wav -o build/meta/banner.bnr && \
+		echo "banner: 3D model of $(BANNER_LOGO)"; \
+	else "$(BANNERTOOL)" makebanner -i build/meta/banner.png -a build/meta/banner.wav -o build/meta/banner.bnr; fi
 
 # Transpile the user's GML to C++ (build/gen, git-ignored). Needs romfs/data/names.txt from `make assets`.
 gen:

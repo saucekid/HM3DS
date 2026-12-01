@@ -29,3 +29,6 @@ obj/
 *.raw
 *.bnr
 *.wav
+
+# Your own banner logo and the pycgfx converter (make banner)
+local/

@@ -349,6 +349,18 @@ void Renderer::applyMatrix(const C3D_Mtx& m, bool parallax, float shift, float p
         C3D_FVec d = Mtx_MultiplyFVec4(&proj, FVec4_New(dx, 0.f, 0.f, 0.f));
         Mtx_Translate(&eff, d.x, d.y, 0.f, false);  // left-multiply: shift after projection
     }
+    // 3D overscan: each eye's image is shifted sideways by up to |shift| * 1.3 px (deepest layer), so
+    // full-screen backgrounds and black bars left an uncovered strip at one edge. Stretch the image
+    // horizontally about the screen centre just enough to cover it (both eyes, every layer, so depth
+    // relations are unchanged). Screen x is one clip axis under the tilted projection.
+    if (shift != 0.f) {
+        const float sx = 1.f + 2.f * std::fabs(shift) * 1.3f / 400.f;
+        C3D_Mtx proj;
+        Mtx_OrthoTilt(&proj, 0.f, 400.f, 240.f, 0.f, 0.f, 1.f, true);
+        C3D_FVec axis = Mtx_MultiplyFVec4(&proj, FVec4_New(1.f, 0.f, 0.f, 0.f));
+        int row = std::fabs(axis.y) > std::fabs(axis.x) ? 1 : 0;  // clip row that carries screen x
+        eff.r[row].x *= sx; eff.r[row].y *= sx; eff.r[row].z *= sx; eff.r[row].w *= sx;
+    }
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uProjection_, &eff);
 }
 

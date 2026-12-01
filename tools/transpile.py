@@ -51,6 +51,11 @@ def implemented_builtins(runtime_dir):
 # Port readability tweaks applied to the game's source text before transpiling: {object: [(old, new)]}.
 # Each `old` must match exactly; a miss is reported so a changed source can't silently drop a patch.
 SOURCE_PATCHES = {
+    # Pause menu items slide out sideways by 260 px, enough for the 400 px screen they were laid out
+    # for but not the 480 px pause view (plus the puzzle's 40 px centring shift): the left-going
+    # items stayed half on screen behind the puzzle. 420 px clears the screen either way.
+    "objPause": [("260*(1-factor)", "420*(1-factor)")],
+    "objPauseUpdated": [("260*(1-factor)", "420*(1-factor)")],
     # Leaving the puzzle hands control back to objPause, but the pause menu in use is objPauseUpdated
     # (objPause swaps itself out), so it stayed in puzzle mode and reopened the puzzle at once.
     "objPuzzle": [

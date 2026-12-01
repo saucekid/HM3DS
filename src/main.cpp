@@ -59,10 +59,12 @@ float ticksToMs(u64 t) { return t * 1000.f / SYSCLOCK_ARM11; }
 // The game's layers: 9999999 outside gradient, 1000000 floor tiles, 0..3 furniture/doors,
 // -1..-3 characters, -10 walls, -99 overhead tiles, -10000 effects/HUD.
 constexpr float kStereoMaxShift = 5.f;  // px per eye for the furthest layer at full slider
+// Floors behind the screen, walls near it. The floor-to-wall gap was 0.7 (3.5 px per eye at full
+// slider), which let floors show past wall edges; 0.25 (1.25 px) keeps the depth without the spill.
 float parallaxForDepth(double d) {
-    if (d >= 9999999) return 1.0f;
-    if (d >= 100000) return 0.85f;
-    if (d >= 0) return 0.45f;
+    if (d >= 9999999) return 0.55f;
+    if (d >= 100000) return 0.5f;
+    if (d >= 0) return 0.42f;
     if (d >= -9) return 0.3f;
     if (d >= -50) return 0.0f;
     if (d >= -999) return -0.15f;
