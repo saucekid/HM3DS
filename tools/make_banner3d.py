@@ -304,7 +304,7 @@ def main():
                     help="pop: glossy logo, white sticker border, ray backdrop, hop loop; plain: dark outline, sway")
     ap.add_argument("--depth", type=float, default=2.0, help="block depth in art pixels")
     ap.add_argument("--relief", type=float, default=0.0, help="extra depth for the brightest pixels")
-    ap.add_argument("--outline", type=float, default=0.0, help="backing plate thickness (0 = none)")
+    ap.add_argument("--outline", type=float, default=1.5, help="backing plate thickness (0 = none)")
     ap.add_argument("--height", type=float, default=None, help="logo height in banner scene units (~24 visible)")
     ap.add_argument("--width", type=float, default=30.0, help="max logo width in banner scene units (~40 visible)")
     ap.add_argument("--sway", type=float, default=14.0, help="plain style: looping sway in degrees (0 = static)")
@@ -313,7 +313,7 @@ def main():
     ap.add_argument("--pitch", type=float, default=6.0)
     a = ap.parse_args()
     pop = a.style == "pop"
-    height = a.height if a.height is not None else (15.0 if pop else 19.0)
+    height = a.height if a.height is not None else (11.0 if pop else 13.0)
     period = a.period if a.period is not None else (2.5 if pop else 4.0)
     yaw = a.yaw if a.yaw is not None else (-10.0 if pop else -16.0)
     cells, gw, gh = load_cells(a.image)

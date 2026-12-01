@@ -92,7 +92,12 @@ def main():
     import wave
     wav = os.path.join(out, "banner.wav")
     music = sys.argv[3] if len(sys.argv) > 3 else ""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
+    if not ffmpeg:  # devkitPro's shell often lacks the Windows PATH: look where WinGet installs ffmpeg
+        import glob
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+        found = sorted(glob.glob(os.path.join(base, "Microsoft", "WinGet", "Packages", "*FFmpeg*", "*", "bin", "ffmpeg.exe")))
+        ffmpeg = found[-1] if found else None
     cut = False
     if music and os.path.exists(music) and ffmpeg:
         # 97.5 s: the track's main hook (the most-repeated 3 s window by spectral self-similarity; it

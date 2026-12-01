@@ -56,7 +56,8 @@ const KeyName kNames[] = {
 // Icon codes for tools/make_buttons.py's hm3dsBtnNN sprites (drawn inline by the font renderer).
 struct KeyIcon { u32 mask; char code; };
 const KeyIcon kIcons[] = {
-    {KEY_A, 1}, {KEY_B, 2}, {KEY_X, 3}, {KEY_Y, 4}, {KEY_L, 5}, {KEY_R, 6}, {KEY_ZL, 7}, {KEY_ZR, 8},
+    // Shoulders first: an action bound to both (pick up = ZL or B) is shown by its main button.
+    {KEY_ZR, 8}, {KEY_ZL, 7}, {KEY_R, 6}, {KEY_L, 5}, {KEY_A, 1}, {KEY_B, 2}, {KEY_X, 3}, {KEY_Y, 4},
     {KEY_START, 9}, {KEY_SELECT, 10}, {KEY_DUP, 11}, {KEY_DDOWN, 12}, {KEY_DLEFT, 13}, {KEY_DRIGHT, 14},
 };
 constexpr char kMark = '';
