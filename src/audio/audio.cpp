@@ -219,7 +219,11 @@ bool init(const char* sfxPath) {
     LightLock_Init(&gMusic.lock);
     for (int b = 0; b < kMusicBufs; ++b)
         gMusic.pcm[b] = static_cast<s16*>(linearAlloc(kMusicFrames * 2 * sizeof(s16)));
+    // Old 3DS has no core 2: asking for it there can bring the process down instead of failing.
+    bool isNew = false;
+    APT_CheckNew3DS(&isNew);
     for (int core : {2, 1, 0}) {
+        if (core == 2 && !isNew) continue;
         gMusic.thread = threadCreate(musicThread, nullptr, 32 * 1024, 0x18, core, false);
         if (gMusic.thread) { gStatus.musicCore = core; break; }
     }

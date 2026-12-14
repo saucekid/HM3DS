@@ -23,7 +23,7 @@
 
 1. Build `hm3ds.cia` (below).
 2. Put it on the SD card, or run `python tools/serve_cia.py` and scan the QR code with FBI → *Remote Install*.
-3. Install with FBI. New 3DS, New 3DS XL and New 2DS XL only.
+3. Install with FBI. Made for New 3DS, New 3DS XL and New 2DS XL. Old 3DS / 2DS is experimental: textures load at 16 bits a texel to fit its memory, and the screens redraw at 30 fps while the game itself still runs at 60. Its CPU is a third as fast, so busy rooms may still slow down.
 
 ## Controls
 

@@ -114,6 +114,8 @@ public:
     void startRecord(Recording* rec) { rec_ = rec; recTex_ = &white_; recBlend_ = RecBlend{}; }
     void stopRecord() { rec_ = nullptr; }
     bool recording() const { return rec_ != nullptr; }
+    // False on a skipped (not drawn) frame outside a surface: geometry would be thrown away.
+    bool accepting() const { return active_ || rec_ != nullptr; }
     // Draws a recording translated/scaled, colour-multiplied (Vertex colour layout).
     void replay(Recording& rec, float dx, float dy, float xs, float ys, u32 colorMul);
     // Draws a recording with its own blend modes (render-to-texture surfaces); restores normal blend.

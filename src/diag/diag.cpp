@@ -73,14 +73,19 @@ void run(Results& r) {
     r.largestMalloc = largestMalloc();
 
     r.cpuLimitResult = APT_SetAppCpuTimeLimit(30);
+    // Old 3DS has two cores and no speedup: probe only what exists.
+    bool isNew = false;
+    APT_CheckNew3DS(&isNew);
     const int cores[4] = {-2, 1, 2, 3};
-    for (int i = 0; i < 4; ++i) r.cores[i] = probeCore(cores[i]);
+    for (int i = 0; i < (isNew ? 4 : 2); ++i) r.cores[i] = probeCore(cores[i]);
 
-    osSetSpeedupEnable(false);
-    svcSleepThread(10 * 1000 * 1000);
-    r.benchTicksSlow = bench();
-    osSetSpeedupEnable(true);
-    svcSleepThread(10 * 1000 * 1000);
+    if (isNew) {
+        osSetSpeedupEnable(false);
+        svcSleepThread(10 * 1000 * 1000);
+        r.benchTicksSlow = bench();
+        osSetSpeedupEnable(true);
+        svcSleepThread(10 * 1000 * 1000);
+    }
     r.benchTicksFast = bench();
 
     r.irrstResult = irrstInit();

@@ -2,6 +2,8 @@
 
 #include <tex3ds.h>
 
+#include "gfx/texconv.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +28,7 @@ bool RoomView::loadTileset(int bg, const assets::Names& names) {
     Tex3DS_TextureFree(t);
     // Tiles sit edge to edge: nearest filtering avoids seams between neighbouring tiles.
     C3D_TexSetFilter(&tilesets_[bg], GPU_NEAREST, GPU_NEAREST);
+    if (gfx::lowMemory) gfx::shrinkTexture16(&tilesets_[bg]);
     tilesetLoaded_[bg] = true;
     return true;
 }

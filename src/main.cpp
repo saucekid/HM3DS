@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <malloc.h>
+#include <sys/stat.h>
 #include <vector>
 
 #include "assets/fonts.h"
@@ -20,6 +22,7 @@
 #include "diag/diag.h"
 #include "gfx/camera.h"
 #include "gfx/renderer.h"
+#include "gfx/texconv.h"
 #include "gm/runtime.h"
 #include "gm_ids.h"
 #include "gen_builtins.h"
@@ -35,8 +38,37 @@ namespace gm { Value f_instance_place(Inst* self, Inst* other, Args args); }  //
 #include "world/room_view.h"
 
 extern "C" {
-// Textures, surfaces and audio live in linear memory (96 MiB linear).
-u32 __ctru_linear_heap_size = 96 * 1024 * 1024;
+// The heap (game state, ~5 MiB in use) is fixed; linear memory (textures, surfaces, audio) gets the
+// rest: about 98 MiB on New 3DS. A small memory mode (Old 3DS: ~53 MiB left after the code) gets an
+// 8 MiB heap so linear has ~45 MiB, where atlas pages load at 16 bits a texel (gfx/texconv).
+// Replaces libctru's weak __system_allocateHeaps with the same steps and our split.
+u32 __ctru_heap_size = 14 * 1024 * 1024;
+extern u32 __ctru_heap, __ctru_linear_heap, __ctru_linear_heap_size;
+extern char* fake_heap_start;
+extern char* fake_heap_end;
+void __system_allocateHeaps(void) {
+    Handle h = 0;
+    s64 limit = 0, used = 0;
+    ResourceLimitType commit = RESLIMIT_COMMIT;
+    svcGetResourceLimit(&h, CUR_PROCESS_HANDLE);
+    svcGetResourceLimitLimitValues(&limit, h, &commit, 1);
+    svcGetResourceLimitCurrentValues(&used, h, &commit, 1);
+    svcCloseHandle(h);
+    const u32 remaining = (u32)(limit - used) & ~0xFFFu;
+    if (remaining < 80u * 1024 * 1024) __ctru_heap_size = 8 * 1024 * 1024;
+    __ctru_linear_heap_size = remaining - __ctru_heap_size;
+    u32 tmp = 0;
+    if (R_FAILED(svcControlMemory(&tmp, OS_HEAP_AREA_BEGIN, 0, __ctru_heap_size, MEMOP_ALLOC,
+                                  (MemPerm)(MEMPERM_READ | MEMPERM_WRITE))))
+        svcBreak(USERBREAK_PANIC);
+    __ctru_heap = OS_HEAP_AREA_BEGIN;
+    if (R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size, MEMOP_ALLOC_LINEAR,
+                                  (MemPerm)(MEMPERM_READ | MEMPERM_WRITE))))
+        svcBreak(USERBREAK_PANIC);
+    mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
+    fake_heap_start = (char*)__ctru_heap;
+    fake_heap_end = fake_heap_start + __ctru_heap_size;
+}
 }
 
 namespace {
@@ -59,16 +91,17 @@ float ticksToMs(u64 t) { return t * 1000.f / SYSCLOCK_ARM11; }
 // The game's layers: 9999999 outside gradient, 1000000 floor tiles, 0..3 furniture/doors,
 // -1..-3 characters, -10 walls, -99 overhead tiles, -10000 effects/HUD.
 constexpr float kStereoMaxShift = 5.f;  // px per eye for the furthest layer at full slider
-// Floors behind the screen, walls near it. The floor-to-wall gap was 0.7 (3.5 px per eye at full
-// slider), which let floors show past wall edges; 0.25 (1.25 px) keeps the depth without the spill.
+// Walls are flat top-down sprites that butt against the floor tiles, so any parallax between the two
+// slides the floor out past the wall edge in one eye. The level itself (floor tiles, furniture, walls)
+// is one plane behind the screen; characters stand a little in front of it, overhead tiles nearer
+// still, and only the outside gradient sits further back.
+constexpr float kLevelPlane = 0.4f;
 float parallaxForDepth(double d) {
-    if (d >= 9999999) return 0.55f;
-    if (d >= 100000) return 0.5f;
-    if (d >= 0) return 0.42f;
-    if (d >= -9) return 0.3f;
-    if (d >= -50) return 0.0f;
-    if (d >= -999) return -0.15f;
-    return 0.0f;
+    if (d >= 9999999) return 0.6f;                  // outside gradient
+    if (d >= -9 && d < 0) return kLevelPlane - 0.15f;  // characters
+    if (d >= -50) return kLevelPlane;               // floor tiles, furniture, walls
+    if (d >= -999) return 0.1f;                     // overhead tiles
+    return 0.0f;                                    // effects, HUD: the screen plane
 }
 
 // Boot-stage log (sdmc:/3ds/hm3ds/boot.log): finds where startup stalls.
@@ -613,18 +646,39 @@ void bridgeInput(const input::Input& in, const input::Raw& raw, const gfx::Camer
 } // namespace
 
 int main() {
-    gfxInitDefault();
-    if (!platform::isNew3DS()) {
-        platform::showOld3DSMessageAndWait();
-        gfxExit();
-        return 0;
+    const bool n3ds = platform::isNew3DS();
+    // The installed CIA asks for the New 3DS's 124 MB mode in its exheader, but the console applies it only
+    // when the system itself launches the title: FBI's "launch" right after installing starts it in the
+    // 64 MB mode, where the full-size atlas pages don't fit. Relaunch once through the system, which
+    // comes back up in the 124 MB mode (same fix as BR3DS). A flag on the SD card stops a loop if even
+    // that gets the small mode; a .3dsx can't be relaunched this way and gets what the launcher has.
+    const char* kRelaunchFlag = "sdmc:/3ds/hm3ds/relaunch.flag";
+    const bool smallRegion = osGetMemRegionSize(MEMREGION_APPLICATION) < 90u * 1024 * 1024;
+    if (n3ds && smallRegion && !envIsHomebrew()) {
+        if (FILE* f = fopen(kRelaunchFlag, "rb")) {
+            fclose(f);
+        } else {
+            mkdir("sdmc:/3ds", 0777);
+            mkdir("sdmc:/3ds/hm3ds", 0777);
+            if (FILE* w = fopen(kRelaunchFlag, "wb")) { fputs("1\n", w); fclose(w); }
+            aptSetChainloaderToSelf();
+            return 0;
+        }
     }
-    platform::enableSpeedup();
+    remove(kRelaunchFlag);  // started (or gave up): the next small-mode start may relaunch again
+
+    gfxInitDefault();
+    // Old 3DS / 2DS run too, at 268 MHz in 64 MB: no speedup to enable, and the per-frame cuts in
+    // platform::lowPower() keep it closer to full speed. A New 3DS still in a small mode (the
+    // relaunch above didn't help) keeps its speed but loads 16-bit pages like the Old 3DS.
+    if (n3ds) platform::enableSpeedup();
+    if (!n3ds || smallRegion) gfx::lowMemory = true;
 
     diag::Results diagResults;
     diag::run(diagResults);
 
-    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8);  // stereo replays every draw twice (3D slider)
+    // Stereo replays every draw twice (3D slider). Peak use seen is ~2% of 8x, so Old 3DS takes 2x.
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * (gfx::lowMemory ? 2 : 8));
     C2D_Init(4096);
     C2D_Prepare();
     C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
@@ -650,7 +704,8 @@ int main() {
     assets::ObjectTable objects;
     world::RoomView viewA, viewB;
     assets::FontBank fonts;
-    bool ok = renderer.init(12 * 8192) && R_SUCCEEDED(rfs) && bank.load("romfs:/data/sprites.bin") &&
+    // Vertices per frame: the busiest rooms logged ~21k, so Old 3DS halves the buffers (49k each).
+    bool ok = renderer.init((gfx::lowMemory ? 6 : 12) * 8192) && R_SUCCEEDED(rfs) && bank.load("romfs:/data/sprites.bin") &&
               names.load("romfs:/data/names.txt") && objects.load("romfs:/data/objects.bin") &&
               fonts.load("romfs:/data/fonts.bin");
     for (int p = 0; ok && p < bank.pageCount(); ++p)
@@ -787,6 +842,10 @@ int main() {
     u32 frame = 0;
     float logicAvg = 0.f, drawAvg = 0.f;
     u64 lastTick = svcGetSystemTick();
+    // Old 3DS: the game steps 60 times a second but the screens redraw at 30. citro3d paces each drawn
+    // frame to two vblanks; the step in between runs its draw events with nothing on screen.
+    const bool halfRate = !n3ds;
+    if (halfRate) C3D_FrameRate(30.f);
 
     while (aptMainLoop()) {
         hidScanInput();
@@ -889,6 +948,23 @@ int main() {
         cam.cy = (float)(v0.y + v0.h / 2);
         cam.angleDeg = (float)v0.angle;
 
+        char info[700] = "";
+        gm::Stats st = gm::stats();
+        const auto& players = gm::instancesOf(playerObj);
+        gm::Inst* pl = players.empty() ? nullptr : players.front();
+        if (halfRate && (frame & 1)) {
+            // Skipped frame: draw events still run (GML often updates state there, and draws into
+            // surfaces such as gore are kept), but nothing is built for the screens.
+            if (ok) {
+                std::vector<gm::Inst*> order = gm::drawOrder();
+                float sc = cam.scale(), hw = 200.f / sc, hh = 120.f / sc;
+                gm::drawCull = {true, cam.cx, cam.cy, std::sqrt(hw * hw + hh * hh), 0};
+                gm::runPreDrawEvents(order);
+                for (gm::Inst* i : order) drawInstance(i);
+                gm::drawCull.on = false;
+                if (gm::hasGuiEvents(order)) gm::runGuiEvents(order);
+            }
+        } else {
         C2D_TextBufClear(textBuf);
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
         if (gCaptureWanted) { captureTopScreen(top); gCaptureWanted = false; }  // before the clear
@@ -898,7 +974,7 @@ int main() {
         std::vector<unsigned> dumpNow(dev.shots.begin(), dev.shots.end());
         if (gSnapFrame) dumpNow.push_back(gSnapFrame);
         for (unsigned sf : dumpNow)  // dump the previous frame's screens (tiled RGBA8)
-            if (frame == sf + 1) {
+            if (frame == sf + 1 || (halfRate && frame == sf + 2)) {  // half rate: the next drawn frame
                 if (sf == gSnapFrame) gSnapFrame = 0;
                 char path[64];
                 snprintf(path, sizeof path, "sdmc:/3ds/hm3ds/shot-f%u.raw", sf);
@@ -1100,10 +1176,6 @@ int main() {
             renderer.end();
             if (frame < 5 || dev.tracing(frame)) bootLog("  bottom drawn");
         }
-        gm::Stats st = gm::stats();
-        const auto& players = gm::instancesOf(playerObj);
-        gm::Inst* pl = players.empty() ? nullptr : players.front();
-        char info[700];
         snprintf(info, sizeof info,
                  "TRANSPILED GML RUNNING\n"
                  "instances %d  events run %d\n"
@@ -1125,6 +1197,7 @@ int main() {
         gCmdUse = C3D_GetCmdBufUsage();  // GPU command buffer filled this frame (1.0 = full: commands drop)
         gCmdMax = std::max(gCmdMax, gCmdUse);
         C3D_FrameEnd(0);
+        }  // drawn frame
         if (dev.tracing(frame - 1)) bootLog("  frame end");
 
         gm::finishFrame();
@@ -1171,6 +1244,21 @@ int main() {
                 fprintf(f, "gpu cmdbuf %.0f%% last frame, %.0f%% peak\n", gCmdUse * 100, gCmdMax * 100);
                 fprintf(f, "linear free %.1f MiB, gore buffer alloc failures %d\n", linearSpaceFree() / 1048576.0,
                         renderer.allocFails);
+                {
+                    int nPages = 0;
+                    double texMiB = 0;
+                    for (int p = 0; p < bank.pageCount(); ++p)
+                        if (bank.pageLoaded(p)) {
+                            ++nPages;
+                            texMiB += bank.pageInfo(p).w * (double)bank.pageInfo(p).h * (gfx::lowMemory ? 2 : 4) / 1048576.0;
+                        }
+                    fprintf(f, "atlas pages loaded %d (%.1f MiB)\n", nPages, texMiB);
+                    struct mallinfo mi = mallinfo();
+                    fprintf(f, "heap %.1f MiB in use of %.1f (arena %.1f), linear %.1f MiB in use of %.1f, %s 3DS\n",
+                            mi.uordblks / 1048576.0, envGetHeapSize() / 1048576.0, mi.arena / 1048576.0,
+                            (envGetLinearHeapSize() - linearSpaceFree()) / 1048576.0,
+                            envGetLinearHeapSize() / 1048576.0, platform::isNew3DS() ? "New" : "Old");
+                }
                 fprintf(f, "worst logic frame since last log: %.1f ms at frame %lu\n", gLogicMax, gLogicMaxFrame);
                 gLogicMax = 0;
                 fprintf(f, "verts last frame %d, dropped %d, cmds %d\n", renderer.lastUsed(), renderer.lastDropped(),

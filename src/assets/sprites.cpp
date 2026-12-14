@@ -1,6 +1,8 @@
 #include <algorithm>
 #include "assets/sprites.h"
 
+#include "gfx/texconv.h"
+
 #include <tex3ds.h>
 
 #include <cmath>
@@ -57,6 +59,7 @@ float SpriteBank::loadPage(int p) {
     if (!t3x) return -2.f;
     Tex3DS_TextureFree(t3x);  // we use our own frame tables, not tex3ds subtextures
     C3D_TexSetFilter(&tex_[p], GPU_LINEAR, GPU_LINEAR);
+    if (gfx::lowMemory) gfx::shrinkTexture16(&tex_[p]);  // Old 3DS: half the memory
     texLoaded_[p] = true;
     pageRefs_[p] = 1;
     return (svcGetSystemTick() - t0) * 1000.f / SYSCLOCK_ARM11;
@@ -103,6 +106,7 @@ void SpriteBank::unloadPage(int p) {
 
 bool SpriteBank::emit(gfx::Renderer& r, int s, int frame, float x, float y,
                       float xs, float ys, float angleDeg, u32 color) {
+    if (!r.accepting()) return true;  // skipped frame: nothing to build
     if (s < 0 || s >= (int)sprites_.size()) return false;
     const SpriteRec& sp = sprites_[s];
     if (sp.frameCount == 0) return false;
@@ -133,6 +137,7 @@ bool SpriteBank::emit(gfx::Renderer& r, int s, int frame, float x, float y,
 
 bool SpriteBank::emitPart(gfx::Renderer& r, int s, int frame, float left, float top, float w, float h, float x,
                           float y, float xs, float ys, float angleDeg, const u32* col) {
+    if (!r.accepting()) return true;
     if (s < 0 || s >= (int)sprites_.size() || w <= 0 || h <= 0) return false;
     const SpriteRec& sp = sprites_[s];
     if (sp.frameCount == 0) return false;

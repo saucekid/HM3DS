@@ -1,6 +1,6 @@
 #pragma once
 
-// New 3DS gate and hardware setup. The port runs on New 3DS / New 2DS XL only.
+// New 3DS detection and hardware setup. Old 3DS runs too, with 16-bit textures (gfx/texconv).
 namespace platform {
 
 // Returns true on New 3DS hardware (or an emulator configured as one).
