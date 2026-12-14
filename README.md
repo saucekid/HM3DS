@@ -30,8 +30,8 @@
 | | |
 | --- | --- |
 | Move · Aim | Circle Pad · C-Stick or touch |
-| Attack · Pick up | ZR · ZL or B |
-| Execute · Lock on · Look far | A · R · L |
+| Attack · Pick up | R · L or B |
+| Execute · Lock on · Look far | A · ZR · ZL |
 | Restart · Pause | X · START |
 
 Remap anything from the pause menu.

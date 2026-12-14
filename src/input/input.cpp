@@ -47,11 +47,13 @@ Raw readHid() {
 
 void Bindings::defaults() {
     memset(mask, 0, sizeof mask);
-    mask[Attack] = KEY_ZR;
-    mask[PickUp] = KEY_ZL | KEY_B;
+    // Shoulders do the frequent actions (an Old 3DS has no ZL/ZR): R attacks, L picks up / throws;
+    // the New 3DS triggers take the occasional ones.
+    mask[Attack] = KEY_R;
+    mask[PickUp] = KEY_L | KEY_B;
     mask[Execute] = KEY_A;
-    mask[LockOn] = KEY_R;
-    mask[LookFar] = KEY_L;
+    mask[LockOn] = KEY_ZR;
+    mask[LookFar] = KEY_ZL;
     mask[Restart] = KEY_X;
     mask[Pause] = KEY_START;
     mask[Menu] = KEY_SELECT;
@@ -77,6 +79,18 @@ bool Bindings::load(const char* path) {
         }
     }
     fclose(f);
+    // A file still holding the first release's untouched defaults (attack on ZR, pick up on ZL) moves to
+    // the current defaults; any remap the player made is kept as it is.
+    Bindings old;
+    old.defaults();
+    old.mask[Attack] = KEY_ZR;
+    old.mask[PickUp] = KEY_ZL | KEY_B;
+    old.mask[LockOn] = KEY_R;
+    old.mask[LookFar] = KEY_L;
+    if (!memcmp(old.mask, mask, sizeof mask)) {
+        defaults();
+        save(path);
+    }
     return true;
 }
 
@@ -238,10 +252,10 @@ int selfTest(FILE* log) {
 
     // bindings
     Raw k;
-    k.keys = KEY_ZR | KEY_B;
+    k.keys = KEY_R | KEY_B;
     Input b;
     b.update(k, dt);
-    check("ZR held -> attack", (float)b.held(Attack), 1.f, 0.f);
+    check("R held -> attack", (float)b.held(Attack), 1.f, 0.f);
     check("B held -> pickup", (float)b.held(PickUp), 1.f, 0.f);
     check("B press edge -> pickup pressed", (float)b.pressed(PickUp), 1.f, 0.f);
     b.update(k, dt);

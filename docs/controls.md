@@ -17,8 +17,8 @@ Masks are **passive** in this game (each grants a perk when chosen at the start 
 
 ## Default 3DS mapping
 ```
-            ZL  Pick up / throw                     ZR  Attack (hold = auto fire)
-            L   Look far (hold)                     R   Lock-on (toggle)
+            L   Pick up / throw                     R   Attack (hold = auto fire)
+            ZL  Look far (hold)                     ZR  Lock-on (toggle)
         ┌───────────────────────────────────────────────────────────┐
         │                     TOP SCREEN 400x240                    │
         │                  gameplay, fill ×0.889                    │
@@ -39,19 +39,19 @@ Masks are **passive** in this game (each grants a perk when chosen at the start 
 |---|---|---|
 | Circle pad | Move | Left stick / WASD |
 | C-stick | Aim direction and distance | Right stick / mouse |
-| ZR | Attack | Right trigger / LMB |
-| ZL | Pick up / throw | Left trigger / RMB |
+| R | Attack | Right trigger / LMB |
+| L | Pick up / throw | Left trigger / RMB |
 | B | Pick up / throw (alternative, thumb reach) | RB |
 | A | Execute | A / Space |
-| R | Lock-on toggle | Right-stick click |
-| L (hold) | Look far | LB / Shift |
+| ZR | Lock-on toggle | Right-stick click |
+| ZL (hold) | Look far | LB / Shift |
 | X | Restart when dead | Start / R |
 | START | Pause (restart when dead) | Start / Esc |
 | SELECT | Show the bottom-screen menu | — (new) |
 | D-pad | Menu navigation. In game: pan the minimap | Menu keys |
 | Touch | Menus. Optional touch aim (see below) | Mouse |
 
-**Every binding is remappable** on the bottom-screen Controls page. Bindings are stored in `sdmc:/3ds/hm3ds/controls.ini`. The remap table maps each *action* to a 3DS key mask, so two actions can share a key (as ZL and B already do for pick up/throw).
+**Every binding is remappable** on the bottom-screen Controls page. Bindings are stored in `sdmc:/3ds/hm3ds/controls.ini`. The remap table maps each *action* to a 3DS key mask, so two actions can share a key (as L and B already do for pick up/throw).
 
 ## Aiming with the C-stick
 The original aims at a cursor, and the cursor's distance matters for two things: "look far" leans the camera toward it, and lock-on picks the enemy nearest to it. The stick therefore sets both direction and distance:
