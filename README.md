@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/hm3ds-logo.svg" alt="HM3DS" width="420">
+<img src="docs/hm3ds-logo.gif" alt="HM3DS" width="420">
 
 **Hotline Miami's own GameMaker code, compiled to C++ and running on a New 3DS.**
 
