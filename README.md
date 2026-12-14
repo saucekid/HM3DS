@@ -5,6 +5,7 @@
 **Hotline Miami's own GameMaker code, compiled to C++ and running on a New 3DS.**
 
 ![Console](https://img.shields.io/badge/console-New%203DS%20%C2%B7%20XL%20%C2%B7%202DS%20XL-c2185b)
+![Old 3DS](https://img.shields.io/badge/Old%203DS%20%C2%B7%202DS-experimental-f57c00)
 ![3D](https://img.shields.io/badge/3D%20slider-supported-7b1fa2)
 ![Toolchain](https://img.shields.io/badge/toolchain-devkitARM%20%2B%20citro3d-00897b)
 ![Game files](https://img.shields.io/badge/game%20files-not%20included-555555)
@@ -23,7 +24,11 @@
 
 1. Build `hm3ds.cia` (below).
 2. Put it on the SD card, or run `python tools/serve_cia.py` and scan the QR code with FBI → *Remote Install*.
-3. Install with FBI. Made for New 3DS, New 3DS XL and New 2DS XL. Old 3DS / 2DS is experimental: textures load at 16 bits a texel to fit its memory, and the screens redraw at 30 fps while the game itself still runs at 60. Its CPU is a third as fast, so busy rooms may still slow down.
+3. Install with FBI. Made for New 3DS, New 3DS XL and New 2DS XL.
+
+### Old 3DS / 2DS (experimental)
+
+Also runs on an Old 3DS, 3DS XL or 2DS, at 30 fps with slightly lower-colour sprites. No C-Stick, ZL or ZR there, so aim by touch or turn on **AIM FOLLOWS** in Options. Busy rooms may slow down. Only tested in an emulator so far.
 
 ## Controls
 
