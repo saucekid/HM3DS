@@ -2,7 +2,7 @@
 
 <img src="docs/hm3ds-logo.gif" alt="HM3DS" width="420">
 
-**Hotline Miami's own GameMaker code, compiled to C++ and running on a New 3DS.**
+**Hotline Miami's own GameMaker code, compiled to C++ and running on 3DS**
 
 ![Console](https://img.shields.io/badge/console-New%203DS%20%C2%B7%20XL%20%C2%B7%202DS%20XL-c2185b)
 ![Old 3DS](https://img.shields.io/badge/Old%203DS%20%C2%B7%202DS-experimental-f57c00)
