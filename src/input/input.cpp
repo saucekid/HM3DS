@@ -160,12 +160,12 @@ void Input::update(const Raw& raw, float dt) {
     if (s.touchAim && raw.touching) {
         float dx = raw.touchX - s.padCx, dy = raw.touchY - s.padCy;
         float d = lenOf(dx, dy);
-        if (d <= s.padR * 1.25f) {           // a little slack beyond the drawn circle
-            touchOnPad = true;
-            float k = std::fmin(d / s.padR, 1.f);
-            if (d > 0.5f) { targetX_ = dx / d * k * s.distMax; targetY_ = dy / d * k * s.distMax; }
-            source = AimSource::Touch;
-        }
+        // Anywhere on the screen aims: the direction is from the pad's centre, and a touch outside
+        // the circle aims at full distance, so the thumb doesn't have to stay inside it.
+        touchOnPad = true;
+        float k = std::fmin(d / s.padR, 1.f);
+        if (d > 0.5f) { targetX_ = dx / d * k * s.distMax; targetY_ = dy / d * k * s.distMax; }
+        source = AimSource::Touch;
     }
     if (!touchOnPad) {
         float sx = raw.stickX / kRawMax, sy = -raw.stickY / kRawMax;
@@ -256,6 +256,10 @@ int selfTest(FILE* log) {
     check("touch: owns aim (source=Touch)", (float)(in.source == AimSource::Touch), 1.f, 0.f);
     check("touch: cursor y = distMax", in.cursorY, 150.f, 0.01f);
     check("touch: facing 270 despite C-stick right", in.facingDeg, 270.f, 0.01f);
+    r.touchX = 10; r.touchY = 153;   // far outside the pad, to its left -> aims left at full distance
+    in.update(r, dt);
+    check("touch outside pad: facing 180", in.facingDeg, 180.f, 0.01f);
+    check("touch outside pad: full distance", -in.cursorX, 150.f, 0.01f);
     r.touching = false;
     in.update(r, dt);
     check("touch released: C-stick resumes (facing 0)", in.facingDeg, 0.f, 0.01f);
