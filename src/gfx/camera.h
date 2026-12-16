@@ -39,7 +39,8 @@ struct Camera {
     float angleDeg = 0;      // GM view_angle (degrees, CCW)
     float zoom = 1;          // extra zoom on top of the scale mode
     float viewW = 480, viewH = 270;
-    ScaleMode mode = ScaleMode::Fill;
+    ScaleMode mode = ScaleMode::Fill;  // in effect this frame
+    ScaleMode play = ScaleMode::Fill;  // the player's SCREEN choice; used only in gameplay rooms
 
     float scale() const { return scaleModeFactor(mode, viewW, viewH) * zoom; }
 

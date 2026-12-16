@@ -21,9 +21,10 @@
 //  - Footer: now-playing ticker with an animated equaliser (from the audio mixer).
 //  - Dead: a glowing restart button labelled with the bound 3DS button (only while dead).
 //  - Mask select happens on the top screen (the game's own menu); here the pad dims with a hint.
-//  - Paused (the game's objPause is up on the top screen): a two-tab touch panel, SETTINGS
-//    (scale, aim smoothing, aim assist, aim follows movement, C-stick deadzone, volume) and
-//    CONTROLS (tap an action, then press the 3DS button for it; reset defaults). Saved to SD.
+//  - Paused (the game's objPause is up on the top screen): a touch panel with tabs GAME (screen,
+//    volume, perf info), AIM (aim pad size, smoothing, assist, aim follows movement, deadzone) and
+//    CONTROLS (standard / swapped layout; tap an action, then press the 3DS button for it; reset
+//    defaults), plus a hidden DEV tab. Saved to SD.
 // Points stay on the top screen, drawn by the game's own HUD as in the original.
 namespace ui {
 
@@ -104,6 +105,7 @@ private:
     // The game's own sprites used here (from the user's extracted copy)
     int sprCursor_ = -1, sprCursorAction_ = -1, sprNoise_ = -1, sprScanlines_ = -1;
     bool touchHeld_ = false;
+    float padX_ = 160, padY_ = 126, padR_ = 86;  // touch-aim pad this frame (AIM PAD setting)
     float lastTouchX_ = 160, lastTouchY_ = 120;
     std::vector<std::array<float, 4>> boxRects_;  // top-bar UI boxes this frame (scanlines go over them)
     bool restartDown_ = false;
@@ -118,7 +120,11 @@ private:
     gfx::Camera* cam_ = nullptr;
     const char* settingsPath_ = nullptr;
     const char* controlsPath_ = nullptr;
-    int tab_ = 0;            // 0 settings, 1 controls
+    int tab_ = 0;            // 0 game, 1 aim, 2 controls, 3 dev
+    int shownTab_ = -1;      // tab drawn last frame; rows slide in again when it changes
+    u32 tabFrame_ = 0;       // frame the shown tab opened
+    float tabHiX_ = -1;      // the tab highlight's eased position
+    int descSetting_ = -1;   // setting changed last on this tab (its one-line description is shown)
     int listen_ = -1;        // action waiting for a button, or -1
     u32 prevKeys_ = 0;
     bool swallow_ = false;   // keys held through a remap don't reach the game

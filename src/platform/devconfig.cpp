@@ -12,7 +12,7 @@ void DevConfig::load(const char* path) {
     FILE* f = fopen(path, "r");
     if (!f) return;
     loaded = true;
-    char line[256];
+    char line[2048];  // press= / tap= lists get long
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char* eq = strchr(line, '=');
@@ -106,14 +106,19 @@ void DevConfig::load(const char* path) {
                 {"A", KEY_A}, {"B", KEY_B}, {"X", KEY_X}, {"Y", KEY_Y}, {"L", KEY_L}, {"R", KEY_R},
                 {"ZL", KEY_ZL}, {"ZR", KEY_ZR}, {"START", KEY_START}, {"SELECT", KEY_SELECT},
                 {"DUP", KEY_DUP}, {"DDOWN", KEY_DDOWN}, {"DLEFT", KEY_DLEFT}, {"DRIGHT", KEY_DRIGHT}};
-            char buf[256];
+            char buf[2048];
             snprintf(buf, sizeof buf, "%s", v);
-            for (char* t = strtok(buf, ","); t; t = strtok(nullptr, ",")) {
+            char* save = nullptr;
+            for (char* t = strtok_r(buf, ",", &save); t; t = strtok_r(nullptr, ",", &save)) {
                 char* colon = strchr(t, ':');
                 if (!colon) continue;
                 *colon = 0;
-                for (const auto& kk : keys)
-                    if (!strcmp(colon + 1, kk.n)) presses.push_back({(unsigned)atoi(t), kk.m});
+                unsigned m = 0;  // one key, or several joined with | (press=150:A|X)
+                char* save2 = nullptr;
+                for (char* n = strtok_r(colon + 1, "|", &save2); n; n = strtok_r(nullptr, "|", &save2))
+                    for (const auto& kk : keys)
+                        if (!strcmp(n, kk.n)) m |= kk.m;
+                if (m) presses.push_back({(unsigned)atoi(t), m});
             }
             fakeInput = true;
         }

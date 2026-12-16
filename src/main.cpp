@@ -162,6 +162,7 @@ bool bridgeSpriteInfo(int s, gm::SpriteInfo& o) {
 // and drawn as the 480x270 sprite the game loaded from pause.bmp.
 C3D_Tex gCapture;
 bool gCaptureReady = false, gCaptureWanted = false;
+bool gGameplayView = false;  // this room uses the player's SCREEN mode (see the logic step)
 void bridgeScreenSave() { gCaptureWanted = true; }
 // Menu reflection: copies the lower half of the finished top frame (screen rows 120-239 =
 // framebuffer columns 0-119 = the first 15 tiles of each 30-tile row) into a 128x512 texture,
@@ -692,9 +693,15 @@ int main() {
     platform::DevConfig dev;
     dev.load("sdmc:/3ds/hm3ds/dev.ini");
     input::Input in;
-    gBindings = &in.bindings;
+    gBindings = &in.effective;  // prompts name what is live (the swapped layout changes it in play)
     if (!in.bindings.load("sdmc:/3ds/hm3ds/controls.ini")) in.bindings.save("sdmc:/3ds/hm3ds/controls.ini");
     if (dev.touchAim >= 0) in.settings.touchAim = dev.touchAim != 0;
+    if (dev.selfTest) {  // dev.ini selftest=input: the input mapping's synthetic cases -> selftest.log
+        if (FILE* f = fopen("sdmc:/3ds/hm3ds/selftest.log", "w")) {
+            input::selfTest(f);
+            fclose(f);
+        }
+    }
 
     // ---- assets ----
     gfx::Renderer renderer;
@@ -835,7 +842,7 @@ int main() {
     ui::Settings userSettings;
     if (!userSettings.load("sdmc:/3ds/hm3ds/settings.ini")) userSettings.save("sdmc:/3ds/hm3ds/settings.ini");
     userSettings.apply(in, cam);
-    if (dev.scaleMode >= 0) cam.mode = (gfx::ScaleMode)dev.scaleMode;  // dev override
+    if (dev.scaleMode >= 0) cam.play = cam.mode = (gfx::ScaleMode)dev.scaleMode;  // dev override
     hud.attach(&userSettings, &cam, "sdmc:/3ds/hm3ds/settings.ini", "sdmc:/3ds/hm3ds/controls.ini");
     gCam = &cam;
 
@@ -878,6 +885,17 @@ int main() {
         const gm::View& v0 = gm::views[0];
         cam.viewW = (float)v0.w;
         cam.viewH = (float)v0.h;
+        // SCREEN (crop / fill / fit) is a gameplay zoom: it applies in rooms the player has been in this
+        // visit (so death keeps it) and the pause room over them. Title, menus, cards and story scenes
+        // are laid out for the whole view, so they always fill: 1:1 crop cut off their edges.
+        {
+            static int seenRoom = -2;
+            static bool playerSeen = false;
+            if (gm::currentRoom() != seenRoom) { seenRoom = gm::currentRoom(); playerSeen = false; }
+            if (!gm::instancesOf(playerObj).empty()) playerSeen = true;
+            gGameplayView = playerSeen || gm::currentRoom() == pauseRoom;
+            cam.mode = gGameplayView ? cam.play : gfx::ScaleMode::Fill;
+        }
         bridgeInput(in, raw, cam, touch);
         for (const auto& pa : dev.playerAts) if (frame == pa.frame) {
             for (gm::Inst* p : gm::instancesOf(playerObj)) { p->x = p->xprevious = pa.x; p->y = p->yprevious = pa.y; gm::gridMarkDirty(p); }
@@ -1071,6 +1089,23 @@ int main() {
             // and asks for the level), which would flash black. Show the frozen frame instead.
             if (gm::currentRoom() == pauseRoom && gm::pendingRoom() >= 0 && gCaptureReady)
                 drawScreenCapture(0, 0, 1, 1, 0xFFFFFFFF);
+            // FIT shows the whole view with borders. The screen is a little taller than the scaled view,
+            // and the game only draws inside its view: without the borders, its full-screen overlays
+            // (pause tint, letterbox bars, fades, flashes) would leave uncovered strips of world.
+            if (cam.mode == gfx::ScaleMode::Fit) {
+                const float sc = cam.scale(), w = cam.viewW * sc, h = cam.viewH * sc;
+                const float x0 = 200.f - w / 2, x1 = 200.f + w / 2, y0 = 120.f - h / 2, y1 = 120.f + h / 2;
+                if (x0 > 0.25f || y0 > 0.25f) {
+                    C3D_Mtx scr;
+                    Mtx_OrthoTilt(&scr, 0.f, 400.f, 240.f, 0.f, 0.f, 1.f, true);
+                    renderer.setMatrix(scr, false);
+                    renderer.setParallax(0.f);
+                    renderer.setBlend(0);
+                    const u32 black = 0xFF000000u;
+                    if (y0 > 0.25f) { renderer.rect(0, 0, 400, y0, black); renderer.rect(0, y1, 400, 240, black); }
+                    if (x0 > 0.25f) { renderer.rect(0, y0, x0, y1, black); renderer.rect(x1, y0, 400, y1, black); }
+                }
+            }
             if (stereo) {
                 renderer.endDeferred();
                 const float shift = slider * kStereoMaxShift;  // px per eye for the furthest layer

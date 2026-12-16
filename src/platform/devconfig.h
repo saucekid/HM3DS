@@ -27,7 +27,7 @@ struct DevConfig {
     int fakeTouchX = 0, fakeTouchY = 0;
     unsigned fakeKeys = 0;          // fake_keys=ZR|L  (KEY_* names)
     int touchAim = -1;              // touchaim=1/0
-    // press=<frame>:<KEY>[,<frame>:<KEY>...]  pulses a key for 6 frames (e.g. confirm a menu)
+    // press=<frame>:<KEY>[|KEY...][,...]  pulses the key(s) for 6 frames (e.g. confirm a menu)
     struct Press { unsigned frame; unsigned keys; };
     std::vector<Press> presses;
     unsigned pressedKeys(unsigned frame) const {

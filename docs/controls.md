@@ -53,6 +53,12 @@ Masks are **passive** in this game (each grants a perk when chosen at the start 
 
 **Every binding is remappable** on the bottom-screen Controls page. Bindings are stored in `sdmc:/3ds/hm3ds/controls.ini`. The remap table maps each *action* to a 3DS key mask, so two actions can share a key (as L and B already do for pick up/throw).
 
+## Swapped layout and the corner pad
+
+Pause → **CONTROLS → LAYOUT: SWAPPED** (for consoles without a C-Stick): during play, X/B/Y/A move up/down/left/right (two at once for diagonals) and the Circle Pad aims, with the same aim distance, deadzone and smoothing as the C-Stick. The face buttons then do no actions. An action left only on a face button falls back while playing: execute to the D-pad, attack to R, pick up to L (if nothing else uses that button). On-screen prompts show the fallback. Menus, mask select and dialogue keep the standard layout, so the Circle Pad and A still work there.
+
+Pause → **AIM → TOUCH AIM PAD: CORNER** shrinks the touch-aim pad to a small circle in the bottom-right corner (centre 266,168, radius 46), so the level view on the bottom screen stays readable.
+
 ## Aiming with the C-stick
 The original aims at a cursor, and the cursor's distance matters for two things: "look far" leans the camera toward it, and lock-on picks the enemy nearest to it. The stick therefore sets both direction and distance:
 

@@ -28,7 +28,7 @@
 
 ### Old 3DS / 2DS (experimental)
 
-Also runs on an Old 3DS, 3DS XL or 2DS, at 30 fps with slightly lower-colour sprites. No C-Stick, ZL or ZR there, so aim by touch or turn on **AIM FOLLOWS** in Options. Busy rooms may slow down. Only tested in an emulator so far.
+Also runs on an Old 3DS, 3DS XL or 2DS, at 30 fps with slightly lower-colour sprites. No C-Stick, ZL or ZR there, so try the **SWAPPED** layout (below), aim by touch, or turn on **AIM FOLLOWS**. Busy rooms may slow down. Only tested in an emulator so far.
 
 ## Controls
 
@@ -39,7 +39,11 @@ Also runs on an Old 3DS, 3DS XL or 2DS, at 30 fps with slightly lower-colour spr
 | Execute · Lock on · Look far | A · ZR · ZL |
 | Restart · Pause | X · START |
 
-Remap anything from the pause menu.
+Remap anything from the pause menu. Its tabs:
+
+- **GAME:** screen size, volume, performance info.
+- **AIM:** touch-aim pad (**LARGE**, or **CORNER** for a small pad in the bottom-right that leaves the bottom screen readable), smoothing, assist, aim follows movement, deadzone.
+- **CONTROLS:** layout and button remapping. **SWAPPED** moves with A/B/X/Y and aims with the Circle Pad during play (the D-pad executes). Good on an Old 3DS, which has no C-Stick.
 
 ## Build
 

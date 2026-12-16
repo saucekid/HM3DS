@@ -38,6 +38,10 @@ struct Settings {
     bool aimFollowsMove = true;
     int aimAssist = 1;          // 0 off, 1 lock-on only, 2 magnetism
     bool touchAim = false;
+    // Swapped layout (set each frame by the HUD, only during play): A/B/X/Y move (X up, B down,
+    // Y left, A right) and the Circle Pad aims. Face buttons then do no actions; execute falls back
+    // to the D-pad if it was only on a face button.
+    bool swapMoveAim = false;
     // Touch-aim pad on the bottom screen (centre and radius in pixels).
     float padCx = 160.f, padCy = 153.f, padR = 40.f;
 };
@@ -55,9 +59,10 @@ float shapeStick(float mag, float deadzone, float saturation, float curve);
 class Input {
 public:
     Settings settings;
-    Bindings bindings;
+    Bindings bindings;    // the player's bindings (controls.ini)
+    Bindings effective;   // what is live this frame (bindings, adjusted for the swapped layout)
 
-    Input() { bindings.defaults(); }
+    Input() { bindings.defaults(); effective = bindings; }
     void update(const Raw& raw, float dt);
 
     bool held(Action a) const { return (held_ >> a) & 1; }

@@ -118,10 +118,23 @@ float shapeStick(float mag, float dead, float sat, float curve) {
 void Input::update(const Raw& raw, float dt) {
     const Settings& s = settings;
 
+    constexpr u32 kFace = KEY_A | KEY_B | KEY_X | KEY_Y;
+    constexpr u32 kDpad = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
+
     // ---- actions ----
+    effective = bindings;
+    if (s.swapMoveAim) {
+        u32 used = 0;
+        for (int a = 0; a < ActionCount; ++a) used |= effective.mask[a] &= ~kFace;
+        // An action the player put only on a face button would be lost while the face buttons move:
+        // give it a fallback, if nothing else already uses that button.
+        const struct { Action a; u32 key; } kFallback[] = {{Execute, kDpad}, {Attack, KEY_R}, {PickUp, KEY_L}};
+        for (const auto& f : kFallback)
+            if (!effective.mask[f.a] && !(used & f.key)) { effective.mask[f.a] = f.key; used |= f.key; }
+    }
     u32 now = 0;
     for (int a = 0; a < ActionCount; ++a)
-        if (bindings.mask[a] & raw.keys) now |= 1u << a;
+        if (effective.mask[a] & raw.keys) now |= 1u << a;
     pressed_ = now & ~held_;
     released_ = held_ & ~now;
     held_ = now;
@@ -129,10 +142,18 @@ void Input::update(const Raw& raw, float dt) {
 
     // ---- movement: radial deadzone, rescaled so motion starts at 0 ----
     float px = raw.padX / kRawMax, py = -raw.padY / kRawMax;  // world +y = down
-    float pm = lenOf(px, py);
-    float pshaped = shapeStick(pm, s.padDeadzone, 0.95f, 1.f);
-    if (pm > 0.f && pshaped > 0.f) { moveX = px / pm * pshaped; moveY = py / pm * pshaped; }
-    else { moveX = moveY = 0.f; }
+    if (s.swapMoveAim) {
+        float fx = ((raw.keys & KEY_A) ? 1.f : 0.f) - ((raw.keys & KEY_Y) ? 1.f : 0.f);
+        float fy = ((raw.keys & KEY_B) ? 1.f : 0.f) - ((raw.keys & KEY_X) ? 1.f : 0.f);
+        float fm = lenOf(fx, fy);
+        if (fm > 0.f) { moveX = fx / fm; moveY = fy / fm; }
+        else { moveX = moveY = 0.f; }
+    } else {
+        float pm = lenOf(px, py);
+        float pshaped = shapeStick(pm, s.padDeadzone, 0.95f, 1.f);
+        if (pm > 0.f && pshaped > 0.f) { moveX = px / pm * pshaped; moveY = py / pm * pshaped; }
+        else { moveX = moveY = 0.f; }
+    }
 
     // ---- aim target ----
     touchOnPad = false;
@@ -149,6 +170,7 @@ void Input::update(const Raw& raw, float dt) {
     if (!touchOnPad) {
         float sx = raw.stickX / kRawMax, sy = -raw.stickY / kRawMax;
         float sm = lenOf(sx, sy);
+        if (s.swapMoveAim && lenOf(px, py) > sm) { sx = px; sy = py; sm = lenOf(px, py); }  // Circle Pad aims
         float shaped = shapeStick(sm, s.stickDeadzone, s.stickSaturation, s.stickCurve);
         if (shaped > 0.f) {
             float dist = s.distMin + shaped * (s.distMax - s.distMin);
@@ -263,6 +285,33 @@ int selfTest(FILE* log) {
     k.keys = 0;
     b.update(k, dt);
     check("release edge", (float)b.released(Attack), 1.f, 0.f);
+
+    // swapped layout: face buttons move, the Circle Pad aims, face buttons do no actions
+    Input w;
+    w.settings.smoothTau = 0.f;
+    w.settings.swapMoveAim = true;
+    Raw q;
+    q.keys = KEY_A | KEY_X;          // right + up
+    q.padX = -156;                    // aim left
+    w.update(q, dt);
+    check("swap: A+X moves right", w.moveX, 0.7071f, 0.001f);
+    check("swap: A+X moves up", w.moveY, -0.7071f, 0.001f);
+    check("swap: pad aims left", w.facingDeg, 180.f, 0.01f);
+    check("swap: A does not execute", (float)w.held(Execute), 0.f, 0.f);
+    q.keys = KEY_DDOWN | KEY_B;
+    w.update(q, dt);
+    check("swap: D-pad executes", (float)w.held(Execute), 1.f, 0.f);
+    check("swap: B does not pick up", (float)w.held(PickUp), 0.f, 0.f);
+    q.keys = KEY_L | KEY_R;
+    w.update(q, dt);
+    check("swap: L picks up", (float)w.held(PickUp), 1.f, 0.f);
+    check("swap: R attacks", (float)w.held(Attack), 1.f, 0.f);
+    w.settings.swapMoveAim = false;  // menus: back to normal
+    q.keys = KEY_A;
+    q.padX = 0; q.padY = 156;
+    w.update(q, dt);
+    check("unswapped: A executes", (float)w.held(Execute), 1.f, 0.f);
+    check("unswapped: pad moves up", w.moveY, -1.f, 0.01f);
 
     if (log) fprintf(log, "%s: %d failure(s)\n", fails ? "SELFTEST FAILED" : "SELFTEST OK", fails);
     return fails;
